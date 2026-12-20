@@ -1,3 +1,29 @@
+# ESpheraVision
+
+**ESpheraVision** is an acoustic camera plug-in for the ZYLIA ZM-1 microphone, built by E-LAB as an internal research tool. It runs as a VST3 in Reaper on Windows and draws a live sound map over a camera picture.
+
+This repository is a derivative of [SPARTA](https://github.com/leomccormack/SPARTA) by Leo McCormack and contributors (Aalto University). The plug-in is derived from SPARTA **PowerMap**. All of SPARTA's history, code and plug-ins are kept here unchanged. E-LAB's additions are:
+
+| Where | What |
+|---|---|
+| `audio_plugins/_ESpheraVision_/` | The plug-in (window, wrapper and its own copy of the maths) |
+| `tests/` | Offline tests for the maths. No microphone, camera or Reaper needed |
+| `cmake/EsvPatchSaf.cmake`, `patches/` | A fix for a bug in the Spatial_Audio_Framework that blanks the MVDR map when built with OpenBLAS |
+| `.github/workflows/` | Automatic builds: tests on Linux, plug-in on Windows |
+| `docs/ESpheraVision/` | Build steps, status and what changed |
+
+Start here: [docs/ESpheraVision/README.md](docs/ESpheraVision/README.md).
+
+**Status:** Phase 0 (build and baseline). ESpheraVision currently does exactly what PowerMap v1.5.3 does. Nothing new has been added to the maths yet.
+
+**Licence:** E-LAB's code and SPARTA's code are under the GNU GPL v3 ([LICENSE](LICENSE)). The built plug-in also contains JUCE 8, which is licensed under the GNU AGPL v3, so the plug-in as a whole must also meet the AGPL v3 terms. See [docs/ESpheraVision/README.md](docs/ESpheraVision/README.md#licences).
+
+Not a certified measurement instrument. No warranty.
+
+---
+
+The original SPARTA README follows.
+
 # SPARTA
 
 A collection of open-source VST, VST3, AU, LV2 and AAX audio plug-ins for the production and playback of spatial sound scenes [1]. Developed using [JUCE](https://github.com/WeAreROLI/JUCE/) and the [Spatial_Audio_Framework](https://github.com/leomccormack/Spatial_Audio_Framework).

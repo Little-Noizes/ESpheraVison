@@ -73,3 +73,7 @@ ipch/
 *.tlog
 *.log
 build/
+
+# ESpheraVision
+build-*/
+deps/
