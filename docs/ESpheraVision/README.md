@@ -20,7 +20,8 @@ Phase 0, build and baseline. Started 21 Dec 2026.
 | Own copy of the maths, unchanged from PowerMap | done, proven by a test |
 | Fix for the blank MVDR map with OpenBLAS | done, tested on Linux |
 | Offline tests for the maths, run automatically on Linux | done |
-| Automatic Windows build of the VST3 | see the Actions tab for the latest result |
+| Automatic Windows build of the VST3, with OpenBLAS linked in statically | done. First green build 21 Dec 2026 |
+| Plug-in loads in a test host (pluginval, strictness 5: open, window, audio at 44.1 to 96 kHz, state, VST3 validator) | done on the build server, 21 Dec 2026. This is not Reaper and not the rig |
 | Loads in Reaper next to the installed SPARTA | **to do on the rig (Castro)** |
 | Same map as the installed PowerMap on the same recorded take | **to do on the rig (Castro)** |
 | Four orientation checks: front, right, above, behind | **to do on the rig (Castro)** |
@@ -78,8 +79,10 @@ ctest --test-dir build-tests --output-on-failure
 ## 6. Build on Windows
 
 These are the steps the automatic build runs
-(`.github/workflows/esv-ci.yml`). As of 21 Dec 2026 they have not been repeated
-by hand on an E-LAB machine.
+(`.github/workflows/esv-ci.yml`). They work on GitHub's Windows Server 2022
+build machine (first green build 21 Dec 2026, OpenBLAS built in about 8 minutes,
+plug-in in about 2). As of that date they have not been repeated by hand on an
+E-LAB machine.
 
 Needs:
 - Visual Studio 2022 with the "Desktop development with C++" workload, including

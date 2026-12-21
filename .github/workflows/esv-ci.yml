@@ -1,7 +1,12 @@
 # ESpheraVision automatic builds.
 #
 #   maths-tests-linux : builds the plug-in's core and runs the offline tests (tests/README.md)
-#   plugin-windows    : builds ESpheraVision.vst3 for 64-bit Windows and attaches it to the run
+#   plugin-windows    : builds ESpheraVision.vst3 for 64-bit Windows, attaches it to the run,
+#                       loads it in a test host (pluginval) and runs the offline tests
+#                       again with the same maths library the plug-in uses
+#
+# Runs for every pull request and for every push to main. A phase branch is
+# built through its pull request, so open the pull request first.
 #
 # To get a build: open the run under the repository's "Actions" tab and
 # download the "ESpheraVision-VST3-Windows-..." file at the bottom of the page.
@@ -10,7 +15,7 @@ name: ESpheraVision CI
 
 on:
   push:
-    branches: [main, "phase-*"]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -136,19 +141,23 @@ jobs:
           path: out/
           if-no-files-found: error
 
-      # Loads the plug-in in a test host (pluginval, by Tracktion) and runs audio
-      # through it. Does not fail the build yet: PowerMap has not been checked
-      # against pluginval before, so the first results are for information.
-      - name: Load test in a plug-in host (pluginval, information only)
-        continue-on-error: true
+      # Loads the plug-in in a test host (pluginval, by Tracktion): opens it cold
+      # and warm, opens the window, runs audio at several sample rates and block
+      # sizes, saves and restores its state, and runs Steinberg's VST3 validator.
+      # First result, 21 Dec 2026: SUCCESS at strictness level 5.
+      # pluginval is a windowed program, so it must be started with -Wait or
+      # PowerShell carries on before it has finished.
+      - name: Load test in a plug-in host (pluginval)
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip" -OutFile pluginval.zip
           Expand-Archive pluginval.zip -DestinationPath pluginval
           $exe = (Get-ChildItem -Recurse pluginval -Filter pluginval.exe | Select-Object -First 1).FullName
-          & $exe --strictness-level 5 --timeout-ms 300000 --output-dir pluginval-logs --validate "$env:ESV_VST3"
-          "pluginval exit code: $LASTEXITCODE"
-          if ($LASTEXITCODE -ne 0) { throw "pluginval reported problems (see log)" }
+          $p = Start-Process -FilePath $exe -Wait -PassThru -NoNewWindow -ArgumentList @(
+            "--strictness-level", "5", "--timeout-ms", "300000",
+            "--output-dir", "pluginval-logs", "--validate", "`"$env:ESV_VST3`"")
+          "pluginval exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "pluginval reported problems (see the pluginval log attached to this run)" }
 
       - name: Attach the pluginval log
         if: always()
@@ -157,3 +166,28 @@ jobs:
           name: pluginval-log-${{ github.sha }}
           path: pluginval-logs/
           if-no-files-found: ignore
+
+      # The same offline tests as the Linux job, but built with Visual Studio and
+      # linked against the OpenBLAS the plug-in uses. Shows that the maths
+      # (MVDR in particular) gives the right answers in the Windows build.
+      - name: Maths tests with the plug-in's OpenBLAS (configure and build)
+        shell: pwsh
+        run: |
+          cmake -S tests -B build-tests -G "Visual Studio 17 2022" -A x64 `
+            -DSAF_PERFORMANCE_LIB=SAF_USE_OPEN_BLAS_AND_LAPACKE `
+            "-DOPENBLAS_LIBRARY=$env:OPENBLAS_LIB" "-DLAPACKE_LIBRARY=$env:OPENBLAS_LIB" `
+            "-DOPENBLAS_HEADER_PATH=$env:OPENBLAS_INC" "-DLAPACKE_HEADER_PATH=$env:OPENBLAS_INC"
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
+          cmake --build build-tests --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+
+      - name: Maths tests with the plug-in's OpenBLAS (run)
+        shell: pwsh
+        run: |
+          ctest --test-dir build-tests -C Release --output-on-failure
+          $failed = $LASTEXITCODE
+          foreach ($t in "test_zylia_bands", "test_grid_stats", "test_orientation") {
+            "=== $t"
+            & "build-tests/Release/$t.exe"
+          }
+          if ($failed -ne 0) { throw "Maths tests failed on Windows" }
