@@ -22,6 +22,7 @@ Phase 0, build and baseline. Started 21 Dec 2026.
 | Offline tests for the maths, run automatically on Linux | done |
 | Automatic Windows build of the VST3, with OpenBLAS linked in statically | done. First green build 21 Dec 2026 |
 | Plug-in loads in a test host (pluginval, strictness 5: open, window, audio at 44.1 to 96 kHz, state, VST3 validator) | done on the build server, 21 Dec 2026. This is not Reaper and not the rig |
+| Offline maths tests pass in the Windows build as well, linked against the plug-in's own OpenBLAS (MVDR included) | done on the build server, 21 Dec 2026 |
 | Loads in Reaper next to the installed SPARTA | **to do on the rig (Castro)** |
 | Same map as the installed PowerMap on the same recorded take | **to do on the rig (Castro)** |
 | Four orientation checks: front, right, above, behind | **to do on the rig (Castro)** |
@@ -115,6 +116,13 @@ Why these options:
 - Built with Visual Studio's compiler, OpenBLAS uses its plain C routines, not
   the hand-tuned ones. The matrices here are small (16 channels), but the CPU
   load must be compared with the installed PowerMap on the rig.
+- Speed, measured 21 Dec 2026. On Linux (system OpenBLAS, 2-core cloud machine)
+  the core needs about 5% of one CPU core at 48 kHz with about seven map updates
+  a second, which is what the plug-in window asks for (140 ms timer). The same
+  test suite took about four times longer on GitHub's Windows machine with this
+  OpenBLAS (50 s against 12 s). Different machines, so this is a rough guide
+  only. If the load in Reaper is too high, the next steps are to build OpenBLAS
+  with clang-cl (hand-tuned routines) and to switch on `SAF_ENABLE_SIMD`.
 
 **Step 2. Build the plug-in:**
 

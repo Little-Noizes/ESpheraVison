@@ -10,7 +10,8 @@ before a build reaches the rig.
 
 ## Run
 
-Linux (Ubuntu shown):
+The tests run automatically on GitHub for every pull request, on Linux and on
+Windows. To run them yourself on Linux (Ubuntu shown):
 
 ```
 sudo apt-get install git cmake ninja-build gcc libopenblas-dev liblapacke-dev
@@ -47,8 +48,11 @@ To see the numbers a test prints, run it directly, for example
 
 ## Recorded result, 21 Dec 2026
 
-Ubuntu 24.04, gcc 13.3, OpenBLAS 0.3.26, LAPACKE 3.12.0, SAF 1.3.5 (`18fd5ab`):
-4 of 4 tests pass.
+- Ubuntu 24.04, gcc 13.3, OpenBLAS 0.3.26, LAPACKE 3.12.0, SAF 1.3.5 (`18fd5ab`):
+  4 of 4 tests pass.
+- Windows Server 2022 (GitHub build machine), Visual Studio 2022, OpenBLAS
+  0.3.34 built statically with its C version of LAPACK (the library the plug-in
+  links): 4 of 4 tests pass. `test_orientation` 18 of 18, MVDR included.
 
 ## Not covered yet
 
