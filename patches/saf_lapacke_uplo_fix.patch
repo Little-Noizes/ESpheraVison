@@ -1,0 +1,40 @@
+diff --git a/framework/modules/saf_utilities/saf_utility_veclib.c b/framework/modules/saf_utilities/saf_utility_veclib.c
+index f85a86e..5ecd152 100644
+--- a/framework/modules/saf_utilities/saf_utility_veclib.c
++++ b/framework/modules/saf_utilities/saf_utility_veclib.c
+@@ -3395,7 +3395,7 @@ void utility_sslslv
+ #ifdef SAF_VECLIB_USE_CLAPACK_INTERFACE
+     info = clapack_sposv(CblasColMajor, CblasUpper, n, nrhs, h->a, lda, h->b, ldb);
+ #elif defined(SAF_VECLIB_USE_LAPACKE_INTERFACE)
+-    info = LAPACKE_sposv_work(CblasColMajor, CblasUpper, n, nrhs, h->a, lda, h->b, ldb);
++    info = LAPACKE_sposv_work(LAPACK_COL_MAJOR, 'U', n, nrhs, h->a, lda, h->b, ldb);
+ #elif defined(SAF_VECLIB_USE_LAPACK_FORTRAN_INTERFACE)
+     sposv_( "U", &n, &nrhs, h->a, &lda, h->b, &ldb, &info );
+ #endif
+@@ -3497,7 +3497,7 @@ void utility_cslslv
+ #elif defined(SAF_VECLIB_USE_CLAPACK_INTERFACE)
+     info = clapack_cposv(CblasColMajor, CblasUpper, n, nrhs, (veclib_float_complex*)h->a, lda, (veclib_float_complex*)h->b, ldb);
+ #elif defined(SAF_VECLIB_USE_LAPACKE_INTERFACE)
+-    info = LAPACKE_cposv_work(CblasColMajor, CblasUpper, n, nrhs, (veclib_float_complex*)h->a, lda, (veclib_float_complex*)h->b, ldb);
++    info = LAPACKE_cposv_work(LAPACK_COL_MAJOR, 'U', n, nrhs, (veclib_float_complex*)h->a, lda, (veclib_float_complex*)h->b, ldb);
+ #endif
+     
+     /* A is not symmetric positive definate, solution not possible */
+@@ -4149,7 +4149,7 @@ void utility_schol
+ #ifdef SAF_VECLIB_USE_CLAPACK_INTERFACE
+     info = clapack_spotrf(CblasColMajor, CblasUpper, n, h->a, lda);
+ #elif defined(SAF_VECLIB_USE_LAPACKE_INTERFACE)
+-    info = LAPACKE_spotrf_work(CblasColMajor, CblasUpper, n, h->a, lda);
++    info = LAPACKE_spotrf_work(LAPACK_COL_MAJOR, 'U', n, h->a, lda);
+ #elif defined(SAF_VECLIB_USE_LAPACK_FORTRAN_INTERFACE)
+     spotrf_( "U", &n, h->a, &lda, &info );
+ #endif
+@@ -4237,7 +4237,7 @@ void utility_cchol
+ #if defined(SAF_VECLIB_USE_CLAPACK_INTERFACE)
+     info = clapack_cpotrf(CblasColMajor, CblasUpper, n, (veclib_float_complex*)h->a, lda);
+ #elif defined(SAF_VECLIB_USE_LAPACKE_INTERFACE)
+-    info = LAPACKE_cpotrf_work(CblasColMajor, CblasUpper, n, (veclib_float_complex*)h->a, lda);
++    info = LAPACKE_cpotrf_work(LAPACK_COL_MAJOR, 'U', n, (veclib_float_complex*)h->a, lda);
+ #elif defined(SAF_VECLIB_USE_LAPACK_FORTRAN_INTERFACE)
+     cpotrf_( "U", &n, (veclib_float_complex*)h->a, &lda, &info );
+ #endif

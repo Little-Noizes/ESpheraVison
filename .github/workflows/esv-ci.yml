@@ -1,0 +1,193 @@
+# ESpheraVision automatic builds.
+#
+#   maths-tests-linux : builds the plug-in's core and runs the offline tests (tests/README.md)
+#   plugin-windows    : builds ESpheraVision.vst3 for 64-bit Windows, attaches it to the run,
+#                       loads it in a test host (pluginval) and runs the offline tests
+#                       again with the same maths library the plug-in uses
+#
+# Runs for every pull request and for every push to main. A phase branch is
+# built through its pull request, so open the pull request first.
+#
+# To get a build: open the run under the repository's "Actions" tab and
+# download the "ESpheraVision-VST3-Windows-..." file at the bottom of the page.
+# Install steps are in docs/ESpheraVision/README.md.
+name: ESpheraVision CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: esv-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  maths-tests-linux:
+    name: Maths tests (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libopenblas-dev liblapacke-dev
+
+      - name: Configure
+        run: cmake -S tests -B build-tests -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build-tests
+
+      - name: Test
+        run: ctest --test-dir build-tests --output-on-failure
+
+      - name: Show the numbers each test prints
+        if: always()
+        run: |
+          for t in test_zylia_bands test_grid_stats test_orientation; do
+            echo "=== $t"
+            ./build-tests/$t || true
+          done
+
+  plugin-windows:
+    name: Plug-in (Windows VST3)
+    runs-on: windows-2022
+    env:
+      # OpenBLAS is built from source as a static library, so the plug-in is one
+      # self-contained file with no extra DLL to install (roadmap D5: OpenBLAS +
+      # LAPACKE, not Intel MKL). Single-threaded, with locking, because several
+      # plug-in instances may call it from different threads.
+      OPENBLAS_TAG: v0.3.34
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Restore OpenBLAS from cache
+        id: openblas-cache
+        uses: actions/cache@v4
+        with:
+          path: deps/openblas
+          key: openblas-${{ env.OPENBLAS_TAG }}-vs2022-x64-static-nothread-v1
+
+      - name: Build OpenBLAS (first run only, slow)
+        if: steps.openblas-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch $env:OPENBLAS_TAG https://github.com/OpenMathLib/OpenBLAS.git deps/openblas-src
+          $prefix = (Join-Path $env:GITHUB_WORKSPACE "deps/openblas") -replace '\\','/'
+          cmake -S deps/openblas-src -B deps/openblas-build -G "Visual Studio 17 2022" -A x64 `
+            -DBUILD_STATIC_LIBS=ON -DBUILD_SHARED_LIBS=OFF `
+            -DBUILD_TESTING=OFF -DBUILD_BENCHMARKS=OFF -DBUILD_LAPACK_DEPRECATED=OFF `
+            -DUSE_THREAD=0 -DUSE_LOCKING=ON `
+            "-DCMAKE_INSTALL_PREFIX=$prefix"
+          if ($LASTEXITCODE -ne 0) { throw "OpenBLAS configure failed" }
+          cmake --build deps/openblas-build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "OpenBLAS build failed" }
+          cmake --install deps/openblas-build --config Release
+          if ($LASTEXITCODE -ne 0) { throw "OpenBLAS install failed" }
+
+      - name: Locate OpenBLAS
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse deps/openblas -Include *.lib,lapacke.h,lapacke_config.h,cblas.h | ForEach-Object { $_.FullName }
+          $lib = (Get-ChildItem -Recurse deps/openblas -Filter *.lib | Select-Object -First 1).FullName
+          $inc = (Get-ChildItem -Recurse deps/openblas -Filter lapacke.h | Select-Object -First 1).DirectoryName
+          if (-not $lib -or -not $inc) { throw "OpenBLAS library or headers not found under deps/openblas" }
+          "OPENBLAS_LIB=$($lib -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "OPENBLAS_INC=$($inc -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+            -DBUILD_PLUGIN_FORMAT_VST2=OFF -DBUILD_PLUGIN_FORMAT_VST3=ON `
+            -DSAF_PERFORMANCE_LIB=SAF_USE_OPEN_BLAS_AND_LAPACKE `
+            "-DOPENBLAS_LIBRARY=$env:OPENBLAS_LIB" "-DLAPACKE_LIBRARY=$env:OPENBLAS_LIB" `
+            "-DOPENBLAS_HEADER_PATH=$env:OPENBLAS_INC" "-DLAPACKE_HEADER_PATH=$env:OPENBLAS_INC"
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
+
+      - name: Build ESpheraVision
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target espheravision_VST3 --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+
+      - name: Collect the plug-in
+        shell: pwsh
+        run: |
+          $vst3 = Get-ChildItem -Recurse build -Directory -Filter "ESpheraVision.vst3" | Select-Object -First 1
+          if (-not $vst3) { throw "ESpheraVision.vst3 was not produced" }
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item -Recurse $vst3.FullName out/
+          Copy-Item LICENSE out/LICENSE-GPLv3.txt
+          Copy-Item docs/ESpheraVision/INSTALL.txt out/INSTALL.txt
+          "Built from commit $env:GITHUB_SHA on $(Get-Date -Format 'yyyy-MM-dd HH:mm') UTC, OpenBLAS $env:OPENBLAS_TAG" | Out-File out/BUILD-INFO.txt -Encoding utf8
+          Get-ChildItem -Recurse out | ForEach-Object { "{0,12}  {1}" -f $_.Length, $_.FullName }
+          "ESV_VST3=$($vst3.FullName -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Attach the plug-in to this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: ESpheraVision-VST3-Windows-${{ github.sha }}
+          path: out/
+          if-no-files-found: error
+
+      # Loads the plug-in in a test host (pluginval, by Tracktion): opens it cold
+      # and warm, opens the window, runs audio at several sample rates and block
+      # sizes, saves and restores its state, and runs Steinberg's VST3 validator.
+      # First result, 21 Dec 2026: SUCCESS at strictness level 5.
+      # pluginval is a windowed program, so it must be started with -Wait or
+      # PowerShell carries on before it has finished.
+      - name: Load test in a plug-in host (pluginval)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip" -OutFile pluginval.zip
+          Expand-Archive pluginval.zip -DestinationPath pluginval
+          $exe = (Get-ChildItem -Recurse pluginval -Filter pluginval.exe | Select-Object -First 1).FullName
+          $p = Start-Process -FilePath $exe -Wait -PassThru -NoNewWindow -ArgumentList @(
+            "--strictness-level", "5", "--timeout-ms", "300000",
+            "--output-dir", "pluginval-logs", "--validate", "`"$env:ESV_VST3`"")
+          "pluginval exit code: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "pluginval reported problems (see the pluginval log attached to this run)" }
+
+      - name: Attach the pluginval log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pluginval-log-${{ github.sha }}
+          path: pluginval-logs/
+          if-no-files-found: ignore
+
+      # The same offline tests as the Linux job, but built with Visual Studio and
+      # linked against the OpenBLAS the plug-in uses. Shows that the maths
+      # (MVDR in particular) gives the right answers in the Windows build.
+      - name: Maths tests with the plug-in's OpenBLAS (configure and build)
+        shell: pwsh
+        run: |
+          cmake -S tests -B build-tests -G "Visual Studio 17 2022" -A x64 `
+            -DSAF_PERFORMANCE_LIB=SAF_USE_OPEN_BLAS_AND_LAPACKE `
+            "-DOPENBLAS_LIBRARY=$env:OPENBLAS_LIB" "-DLAPACKE_LIBRARY=$env:OPENBLAS_LIB" `
+            "-DOPENBLAS_HEADER_PATH=$env:OPENBLAS_INC" "-DLAPACKE_HEADER_PATH=$env:OPENBLAS_INC"
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
+          cmake --build build-tests --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+
+      - name: Maths tests with the plug-in's OpenBLAS (run)
+        shell: pwsh
+        run: |
+          ctest --test-dir build-tests -C Release --output-on-failure
+          $failed = $LASTEXITCODE
+          foreach ($t in "test_zylia_bands", "test_grid_stats", "test_orientation") {
+            "=== $t"
+            & "build-tests/Release/$t.exe"
+          }
+          if ($failed -ne 0) { throw "Maths tests failed on Windows" }

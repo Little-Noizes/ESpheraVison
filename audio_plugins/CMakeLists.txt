@@ -52,6 +52,7 @@ if(NOT UNIX OR APPLE)
     add_subdirectory(_SPARTA_dirass_)
     add_subdirectory(_SPARTA_powermap_)
     add_subdirectory(_SPARTA_sldoa_)
+    add_subdirectory(_ESpheraVision_)   # E-LAB acoustic camera, derived from PowerMap
 else()
     message(STATUS "  Note: disabling the plug-ins which rely on JUCE CameraDevice.")
 endif()

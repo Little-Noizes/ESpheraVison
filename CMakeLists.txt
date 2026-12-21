@@ -45,6 +45,12 @@ option(SAF_BUILD_TESTS    "Build SAF unit tests." OFF)
 option(SAF_BUILD_EXAMPLES "Build SAF examples."   ON)
 option(SAF_ENABLE_SOFA_READER_MODULE "Required for binaural output plugins."   ON)
 
+# E-LAB: fix four LAPACKE calls in SAF before SAF is configured. Without this the
+# MVDR map is blank when SAF_PERFORMANCE_LIB=SAF_USE_OPEN_BLAS_AND_LAPACKE.
+# See cmake/EsvPatchSaf.cmake and patches/README.md.
+include(EsvPatchSaf)
+esv_patch_saf("${CMAKE_CURRENT_SOURCE_DIR}/SDKs/Spatial_Audio_Framework")
+
 # Add JUCE, Spatial_Audio_Framework, and VST2_SDK to the project
 add_subdirectory(SDKs) 
 
