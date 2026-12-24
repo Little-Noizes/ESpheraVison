@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESpheraVision: Quest see-through registration test</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 18px/1.5 system-ui, -apple-system, "Segoe UI", Arial, sans-serif; background: #12161c; color: #e8eef4; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 22px 60px; }
+  h1 { font-size: 28px; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 28px 0 8px; color: #9fd8ff; }
+  p.sub { margin: 0 0 18px; color: #9aa7b4; }
+  ol { padding-left: 24px; } li { margin: 6px 0; }
+  button { font: inherit; font-weight: 700; font-size: 22px; padding: 16px 28px; border-radius: 12px; border: 0; background: #35d07f; color: #06210f; cursor: pointer; }
+  button:disabled { background: #46505c; color: #9aa7b4; cursor: not-allowed; }
+  button.small { font-size: 16px; padding: 8px 14px; background: #2b3542; color: #e8eef4; font-weight: 500; }
+  #status { margin: 14px 0; min-height: 1.5em; color: #9fe0c0; }
+  #status.err { color: #ffb3b3; }
+  pre { background: #0b0e12; border: 1px solid #2b3542; border-radius: 10px; padding: 14px; white-space: pre-wrap; font: 14px/1.45 ui-monospace, Consolas, monospace; }
+  table { border-collapse: collapse; } td, th { padding: 4px 14px 4px 0; text-align: left; }
+  .note { color: #9aa7b4; font-size: 16px; }
+  a { color: #9fd8ff; }
+  #view { position: fixed; inset: 0; width: 100vw; height: 100vh; display: none; }
+  body.presenting.sim #view { display: block; }
+  body.sim main { position: relative; z-index: 2; background: rgba(18,22,28,0.78); max-width: none; margin: 0; padding: 10px 16px; font-size: 14px; }
+  body.sim main h1 { font-size: 18px; } body.sim main p.sub { margin-bottom: 4px; } body.sim #status { margin: 4px 0; }
+  body.sim main .hide-in-sim, body.sim #resultsWrap, body.sim #start { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>ESpheraVision: Quest see-through registration test</h1>
+  <p class="sub">Roadmap Phase 6a, Step 1. No plug-in, no audio, no cable. <span id="version"></span></p>
+
+  <p><button id="start" disabled>Start see-through</button></p>
+  <div id="status">Checking this browser...</div>
+  <p class="note hide-in-sim">No headset to hand? <a href="?sim">See a preview</a> with made-up points.</p>
+
+  <div class="hide-in-sim">
+  <h2>Before you start</h2>
+  <ol>
+    <li>Stand the ZM-1 about 1.5 m from a flat wall, red dot facing the wall and square to it. Measure the distance <b>d</b> from the middle of the mic to the wall.</li>
+    <li>Tape four marks on the wall:
+      <table>
+        <tr><th>Mark</th><th>Where</th><th>At d = 1.5 m</th></tr>
+        <tr><td>C</td><td>straight ahead of the red dot, at the height of the middle of the mic</td><td></td></tr>
+        <tr><td>L</td><td>d &times; 0.577 to the left of C, same height</td><td>0.87 m</td></tr>
+        <tr><td>R</td><td>d &times; 0.577 to the right of C, same height</td><td>0.87 m</td></tr>
+        <tr><td>U</td><td>d &times; 0.364 above C</td><td>0.55 m</td></tr>
+      </table>
+    </li>
+    <li>Press <b>Start see-through</b> and follow the small panel that floats to your left, just below eye level.</li>
+  </ol>
+
+  <h2>In the headset</h2>
+  <ol>
+    <li>The <b>blue dot</b> is the measuring point. It sits on your right index fingertip, or on the front of the right controller.</li>
+    <li>Put the blue dot on the top of the mic, then on mark C, then on the wall about 1 m to one side. Confirm each one by pulling a trigger or pinching (either hand). When pinching, keep the palm facing away from you: a palm-up pinch opens the headset menu.</li>
+    <li>Four spots appear on the wall. Each taped mark should sit inside its white ring (4 cm radius).</li>
+    <li>Put the blue dot on each taped mark and confirm. The panel shows the miss in centimetres.</li>
+    <li>Walk 2 m to each side. The spots should stay on the marks.</li>
+    <li>To start again, hold the trigger or pinch for 2 seconds. To finish, leave see-through mode with the headset's menu button. The results are listed below.</li>
+  </ol>
+  <p class="note">Registration has to be repeated each time see-through mode is started. Options for testing: add <code>?probe=left</code> for a left-handed measuring point, <code>?r=0.05</code> for the distance in metres from the top of the mic to its middle, <code>?tol=0.04</code> for the pass radius.</p>
+  </div>
+
+  <div id="resultsWrap" hidden>
+    <h2>Last results</h2>
+    <pre id="results"></pre>
+    <button id="copy" class="small">Copy results</button>
+  </div>
+
+  <p class="note hide-in-sim">Source: <a href="https://github.com/Little-Noizes/ESpheraVison">github.com/Little-Noizes/ESpheraVison</a>, folder <code>quest/</code>. GPL v3. Uses three.js (MIT). This page sends nothing anywhere: results stay in this browser.</p>
+</main>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
