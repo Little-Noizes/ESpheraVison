@@ -1,0 +1,15 @@
+{
+  "name": "espheravision-quest",
+  "private": true,
+  "version": "0.1.0",
+  "description": "ESpheraVision Quest see-through viewer (roadmap Phase 6a). Static web page, no build step.",
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "test": "node --test tests/geometry.test.mjs",
+    "test:browser": "python3 tests/run_browser_tests.py"
+  },
+  "devDependencies": {
+    "iwer": "2.10.0"
+  }
+}

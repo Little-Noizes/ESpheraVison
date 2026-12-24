@@ -1,6 +1,8 @@
 # ESpheraVision automatic builds.
 #
 #   maths-tests-linux : builds the plug-in's core and runs the offline tests (tests/README.md)
+#   quest-page-tests  : tests the Quest see-through web page (quest/README.md): the geometry,
+#                       then the page itself in Chrome with an emulated Quest 3. No headset.
 #   plugin-windows    : builds ESpheraVision.vst3 for 64-bit Windows, attaches it to the run,
 #                       loads it in a test host (pluginval) and runs the offline tests
 #                       again with the same maths library the plug-in uses
@@ -56,6 +58,38 @@ jobs:
             echo "=== $t"
             ./build-tests/$t || true
           done
+
+  quest-page-tests:
+    name: Quest page tests (emulated headset)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4          # no submodules: the page needs none
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Geometry tests
+        working-directory: quest
+        run: npm test
+
+      - name: Install the headset emulator and the browser driver
+        working-directory: quest
+        run: |
+          npm ci
+          python3 -m pip install --user playwright
+
+      - name: Page tests in Chrome with an emulated Quest 3
+        working-directory: quest
+        run: python3 tests/run_browser_tests.py --chrome "$(which google-chrome)"
+
+      - name: Attach the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quest-page-screenshots
+          path: quest/tests/out/
+          if-no-files-found: ignore
 
   plugin-windows:
     name: Plug-in (Windows VST3)
