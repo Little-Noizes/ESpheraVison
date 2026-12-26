@@ -864,5 +864,31 @@ def main(argv=None):
     return 0
 
 
+def run():
+    """Runs main(). When the packed Windows program stops on an error, the window is kept open so the reason can be read."""
+    code = 0
+    try:
+        code = main()
+    except SystemExit as e:
+        code = e.code
+        if isinstance(code, str):
+            print("\n" + code, flush=True)
+            code = 1
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        print("\nThe helper stopped on an error. Please send the lines above to Fable.", flush=True)
+        code = 1
+    packed = getattr(sys, "frozen", False)
+    checking = any(a in sys.argv for a in ("--selftest", "--version", "-h", "--help"))
+    if packed and code not in (0, None) and not checking:
+        try:
+            if sys.stdin is not None and sys.stdin.isatty():
+                input("\nPress Enter to close this window.")
+        except (EOFError, OSError, RuntimeError):
+            pass
+    return code or 0
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())
