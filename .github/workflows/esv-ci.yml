@@ -114,9 +114,11 @@ jobs:
         with:
           submodules: recursive
 
+      # Restore and save are separate steps, so that the OpenBLAS build is kept
+      # even when a later step of this job fails.
       - name: Restore OpenBLAS from cache
         id: openblas-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: deps/openblas
           key: openblas-${{ env.OPENBLAS_TAG }}-vs2022-x64-static-nothread-v1
@@ -137,6 +139,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "OpenBLAS build failed" }
           cmake --install deps/openblas-build --config Release
           if ($LASTEXITCODE -ne 0) { throw "OpenBLAS install failed" }
+
+      - name: Save OpenBLAS to cache
+        if: steps.openblas-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/openblas
+          key: openblas-${{ env.OPENBLAS_TAG }}-vs2022-x64-static-nothread-v1
 
       - name: Locate OpenBLAS
         shell: pwsh
@@ -237,20 +246,86 @@ jobs:
             "--strictness-level", "5", "--timeout-ms", "300000",
             "--output-dir", "pluginval-logs", "--validate", "`"$env:ESV_VST3`"")
           "pluginval exit code: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { throw "pluginval reported problems (see the pluginval log attached to this run)" }
+          "PLUGINVAL_EXE=$($exe -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ($p.ExitCode -ne 0) {
+            Get-ChildItem -Recurse pluginval-logs -File -ErrorAction SilentlyContinue | ForEach-Object { "=== $($_.FullName)"; Get-Content $_.FullName -Tail 60 }
+            throw "pluginval reported problems (exit code $($p.ExitCode); -1073741819 is an access violation, a crash)"
+          }
+
+      # Stability check, added 26 Dec 2026. One run of the load test above crashed at the end
+      # of its last test (access violation) and the run before it, of the same plug-in code,
+      # passed. pluginval picks a new random seed each time. This step repeats the load test
+      # many times to find out how often that happens and where it comes from:
+      #   A  ESpheraVision as built
+      #   B  ESpheraVision with its map stream switched off (ESV_STREAM_PORT=0)
+      #   C  stock SPARTA PowerMap built from the same tree with the same OpenBLAS
+      # It reports only. It does not fail the build.
+      - name: Build stock SPARTA PowerMap from the same tree (for the stability comparison)
+        if: always()
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target sparta_powermap_VST3 --parallel
+          $pm = Get-ChildItem -Recurse build -Directory -Filter "sparta_powermap.vst3" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($pm) { "PM_VST3=$($pm.FullName -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 } else { "stock PowerMap was not built" }
+          exit 0
+
+      - name: Stability check, load test repeated (report only)
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = $env:PLUGINVAL_EXE
+          if (-not $exe) { $exe = (Get-ChildItem -Recurse pluginval -Filter pluginval.exe | Select-Object -First 1).FullName }
+          if (-not $exe) { "pluginval not found, nothing to do"; exit 0 }
+          $repeats = 20
+          $fixedSeeds = @("0x5d3e13f")      # the seed of the run that crashed on 26 Dec 2026
+          $summary = @()
+          function Repeat-LoadTest($label, $plugin, $streamOff) {
+            if (-not $plugin) { "=== $label : plug-in not available"; return }
+            if ($streamOff) { $env:ESV_STREAM_PORT = "0" } else { Remove-Item Env:ESV_STREAM_PORT -ErrorAction SilentlyContinue }
+            $dir = "stability/$label"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $bad = @()
+            $seeds = @($fixedSeeds) + (1..$repeats | ForEach-Object { "0x{0:x}" -f (Get-Random -Minimum 1 -Maximum 2000000000) })
+            $i = 0
+            foreach ($seed in $seeds) {
+              $i++
+              $out = "$dir/run-$i.txt"
+              $p = Start-Process -FilePath $exe -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError "$dir/err-$i.txt" -ArgumentList @(
+                "--strictness-level", "5", "--timeout-ms", "300000", "--seed", $seed,
+                "--output-dir", "$dir/logs", "--validate", "`"$plugin`"")
+              if ($p.ExitCode -ne 0) {
+                $last = (Get-Content $out -ErrorAction SilentlyContinue | Where-Object { $_ -match "Starting tests in|Completed tests in|FAILED|!!!" } | Select-Object -Last 2) -join " | "
+                $bad += "seed $seed exit $($p.ExitCode) : $last"
+              }
+            }
+            Remove-Item Env:ESV_STREAM_PORT -ErrorAction SilentlyContinue
+            "=== $label : $($seeds.Count - $bad.Count) of $($seeds.Count) runs passed"
+            $bad | ForEach-Object { "    $_" }
+            $script:summary += "$label : $($seeds.Count - $bad.Count) of $($seeds.Count) passed"
+          }
+          Repeat-LoadTest "A-ESpheraVision" $env:ESV_VST3 $false
+          Repeat-LoadTest "B-ESpheraVision-stream-off" $env:ESV_VST3 $true
+          Repeat-LoadTest "C-stock-PowerMap-same-build" $env:PM_VST3 $false
+          ""
+          "STABILITY SUMMARY"
+          $summary | ForEach-Object { "  $_" }
+          exit 0
 
       - name: Attach the pluginval log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pluginval-log-${{ github.sha }}
-          path: pluginval-logs/
+          path: |
+            pluginval-logs/
+            stability/
           if-no-files-found: ignore
 
       # The same offline tests as the Linux job, but built with Visual Studio and
       # linked against the OpenBLAS the plug-in uses. Shows that the maths
       # (MVDR in particular) gives the right answers in the Windows build.
       - name: Maths tests with the plug-in's OpenBLAS (configure and build)
+        if: success() || failure()      # also when the load test above failed: they are independent
         shell: pwsh
         run: |
           cmake -S tests -B build-tests -G "Visual Studio 17 2022" -A x64 `
@@ -262,6 +337,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 
       - name: Maths tests with the plug-in's OpenBLAS (run)
+        if: success() || failure()
         shell: pwsh
         run: |
           ctest --test-dir build-tests -C Release --output-on-failure

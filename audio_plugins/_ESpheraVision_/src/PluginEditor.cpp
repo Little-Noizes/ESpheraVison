@@ -534,9 +534,13 @@ void PluginEditor::timerCallback()
 
     /* refresh the powermap display */
     if ((overlayIncluded != nullptr) && (processor.getIsPlaying())) {
-        float* dirs_deg, *pmap;
-        int nDirs, pmapReady, pmapWidth, hfov, aspectRatio;
+        /* E-LAB: start from empty values. powermap_getPmap() can return "ready" without filling
+           these in while the core is being set up again, and the stream below must then send nothing. */
+        float* dirs_deg = nullptr, *pmap = nullptr;
+        int nDirs = 0, pmapReady = 0, pmapWidth = 0, hfov = 0, aspectRatio = 0;
         pmapReady = powermap_getPmap(hPm, &dirs_deg, &pmap, &nDirs, &pmapWidth, &hfov, &aspectRatio);
+        if (pmap == nullptr || dirs_deg == nullptr || powermap_getCodecStatus(hPm) != CODEC_STATUS_INITIALISED)
+            pmapReady = 0;
         overlayIncluded->setEnableTransparency(CB_webcam->getSelectedId() > 1 ? true : false);
         if(pmapReady){
             overlayIncluded->refreshPowerMap(dirs_deg, pmap, nDirs, pmapWidth, hfov, aspectRatio);
