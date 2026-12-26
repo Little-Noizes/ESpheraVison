@@ -136,10 +136,11 @@ static result run(int mode, float azi, float ele, float srcAmp, float bgAmp, uns
         if (!(hi >= lo) || !(lo >= 0.0f)) r.upright = 0;
 
         {
-            double far = 0.0; int nFar = 0;
+            /* not "far": the Windows headers define that word */
+            double away = 0.0; int nAway = 0;
             for (i = 0; i < nDirs; i += 7)
-                if (angdiff(azi, ele, grid[i*2], grid[i*2 + 1]) >= 90.0f) { far += lo + pmap[i] * (hi - lo); nFar++; }
-            r.atFar += nFar ? far / nFar : 0.0;
+                if (angdiff(azi, ele, grid[i*2], grid[i*2 + 1]) >= 90.0f) { away += lo + pmap[i] * (hi - lo); nAway++; }
+            r.atFar += nAway ? away / nAway : 0.0;
         }
         r.atSource += lo + pmap[iSrc] * (hi - lo);
         r.peakCell += pmap[iSrc];
