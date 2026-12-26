@@ -159,6 +159,14 @@ What it changed in the page (version 0.2.1):
   warning, so a hand the headset cannot track steadily does not block the set-up.
 - The live panel says that the viewer can walk around and that only the mic must stay put.
 
+Version 0.2.2, same day: the automatic test of 0.2.1 failed once on GitHub's slower machine
+at "held still, the dot turns green". Cause: the held-still rule needs positions covering
+90 ms inside a 150 ms window. One slow frame, or frames about 80 ms or more than 150 ms
+apart, leave too few positions, so the dot could flick back to blue although the hand had
+not moved. Now the window is three frames long when frames are slow (150 ms otherwise),
+and once green the dot stays green until it has moved 6 mm. On the headset's normal 72
+frames a second nothing changes.
+
 The jumping picture is a separate matter: the map is scaled to its own loudest point each
 frame, so a quiet room still shows a brightest spot that wanders. That is fixed by the
 background limit in version 0.3.0, next section.
@@ -232,7 +240,7 @@ How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
 | `helper/test_helper.py` | 20 tests of the helper |
 | `helper/collect_licences.py`, `helper/THIRD-PARTY.txt` | used when the helper is packed for Windows |
 | `vendor/three/` | three.js 0.160.0 (MIT), copied in so the page needs no other site and works on a site with no internet |
-| `tests/geometry.test.mjs`, `tests/stream.test.mjs` | 32 maths checks, run with Node |
+| `tests/geometry.test.mjs`, `tests/stream.test.mjs` | 33 maths checks, run with Node |
 | `tests/run_browser_tests.py` | 100 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, and the live map end to end through the helper |
 
 ## Run the helper
@@ -275,7 +283,7 @@ Same day on GitHub: the same three on Linux, the helper's 17 tests on Windows Se
 with Visual Studio.
 
 Recorded result, 26 Dec 2026, evening, same cloud session, versions 0.2.1 then 0.3.0:
-maths 32 of 32, helper 20 of 20, page 100 of 100, and on the plug-in's side the stream
+maths 33 of 33, helper 20 of 20, page 100 of 100, and on the plug-in's side the stream
 test 24 of 24, the map scale test 13 of 13 and the background limit test 13 of 13.
 
 What the tests prove:
