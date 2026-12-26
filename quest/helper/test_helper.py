@@ -17,6 +17,7 @@ import ssl
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -26,6 +27,11 @@ import esv_quest_helper as H  # noqa: E402
 # The fixed example packet. Keep it in step with GOLDEN in tests/test_stream.c (the plug-in's
 # own builder is checked against the same bytes) and with quest/tests/stream.test.mjs.
 GOLDEN_PACKET = bytes.fromhex(
+    "4553564d" "0100" "3000" "07000000" "0400" "0200" "0000b443" "00003443" "01" "01" "3412" "08000000"
+    "0000003f" "00000040" "01000000" "00000000"
+    "004080ff00ff00ff")
+# The same example as plug-in 0.2.0 sent it: 32-byte header, no scale. Must still be accepted.
+GOLDEN_PACKET_020 = bytes.fromhex(
     "4553564d" "0100" "2000" "07000000" "0400" "0200" "0000b443" "00003443" "01" "01" "3412" "08000000"
     "004080ff00ff00ff")
 
@@ -67,12 +73,54 @@ def masked_text(text):
 class PacketTests(unittest.TestCase):
     def test_builder_matches_the_fixed_example(self):
         values = [0.0, 0.25, 0.5, 1.0, -1.0, 2.0, float("nan"), 0.999]
-        self.assertEqual(H.build_plugin_packet(values, 4, 2, 360.0, 180.0, mode=1, frame=7, source=0x1234), GOLDEN_PACKET)
+        self.assertEqual(H.build_plugin_packet(values, 4, 2, 360.0, 180.0, mode=1, frame=7, source=0x1234, scale=(0.5, 2.0)),
+                         GOLDEN_PACKET)
+        self.assertEqual(H.build_plugin_packet(values, 4, 2, 360.0, 180.0, mode=1, frame=7, source=0x1234, old_header=True),
+                         GOLDEN_PACKET_020)
 
     def test_parser_reads_the_fixed_example(self):
         info = H.parse_plugin_packet(GOLDEN_PACKET)
         self.assertEqual((info["frame"], info["width"], info["height"], info["mode"], info["source"]), (7, 4, 2, 1, 0x1234))
-        self.assertEqual((info["hfov"], info["vfov"], info["header"]), (360.0, 180.0, 32))
+        self.assertEqual((info["hfov"], info["vfov"], info["header"]), (360.0, 180.0, 48))
+        self.assertEqual(info["scale"], (0.5, 2.0))
+
+    def test_parser_still_reads_a_map_from_plugin_0_2_0(self):
+        info = H.parse_plugin_packet(GOLDEN_PACKET_020)
+        self.assertEqual((info["frame"], info["width"], info["height"], info["mode"], info["source"]), (7, 4, 2, 1, 0x1234))
+        self.assertEqual(info["header"], 32)
+        self.assertIsNone(info["scale"])
+
+    def test_scale_not_given_or_not_usable_reads_as_none(self):
+        g = GOLDEN_PACKET
+        cases = {
+            "flag clear": g[:40] + struct.pack("<I", 0) + g[44:],
+            "not a number": g[:32] + struct.pack("<f", float("nan")) + g[36:],
+            "infinite": g[:36] + struct.pack("<f", float("inf")) + g[40:],
+            "upside down": g[:32] + struct.pack("<ff", 3.0, 2.0) + g[40:],
+        }
+        for name, data in cases.items():
+            info = H.parse_plugin_packet(data)
+            self.assertIsNotNone(info, name)
+            self.assertIsNone(info["scale"], name)
+        values = [0.0, 0.25, 0.5, 1.0, -1.0, 2.0, float("nan"), 0.999]
+        built = H.build_plugin_packet(values, 4, 2, 360.0, 180.0, mode=1, frame=7, source=0x1234)
+        self.assertEqual(built[:32], g[:32])
+        self.assertEqual(built[32:48], bytes(16))
+        self.assertEqual(built[48:], g[48:])
+
+    def test_demo_map_carries_levels(self):
+        demo = H.DemoMap(seed=3)
+        quiet = H.parse_plugin_packet(demo.packet(0.0, (20.0, 10.0), source_db=None))
+        loud = H.parse_plugin_packet(demo.packet(0.0, (20.0, 10.0), source_db=20.0))
+        self.assertIsNotNone(quiet["scale"])
+        self.assertIsNotNone(loud["scale"])
+        # 20 dB over the background in the source's direction: the top of the scale is about 100 times the background
+        ratio = loud["scale"][1] / H.DemoMap.BACKGROUND
+        self.assertTrue(80.0 < ratio < 125.0, ratio)
+        self.assertTrue(quiet["scale"][1] / H.DemoMap.BACKGROUND < 1.5)
+        old = H.parse_plugin_packet(demo.packet(0.0, old_header=True))
+        self.assertIsNone(old["scale"])
+        self.assertEqual(old["header"], 32)
 
     def test_parser_refuses_bad_packets(self):
         g = GOLDEN_PACKET
@@ -119,7 +167,7 @@ class PacketTests(unittest.TestCase):
         for az, el in ((0.0, 0.0), (20.0, 10.0), (-30.6, -5.4)):
             packet = demo.packet(0.0, (az, el))
             self.assertIsNotNone(H.parse_plugin_packet(packet))
-            cells = packet[32:]
+            cells = packet[48:]
             i = max(range(len(cells)), key=cells.__getitem__)
             row, col = divmod(i, 200)
             self.assertLessEqual(abs((-180.0 + col * 1.8) - az), 1.8, (az, el))
@@ -352,7 +400,7 @@ class DemoModeTests(unittest.TestCase):
                 for f in frames:
                     info = H.parse_plugin_packet(f[24:])
                     self.assertEqual((info["width"], info["height"], info["source"]), (200, 100, 0xDE30))
-                    cells = f[24 + 32:]
+                    cells = f[24 + 48:]
                     i = max(range(len(cells)), key=cells.__getitem__)
                     row, col = divmod(i, 200)
                     self.assertLessEqual(abs(-180.0 + col * 1.8), 27.0)          # the sweep is +/-25 deg
@@ -360,6 +408,80 @@ class DemoModeTests(unittest.TestCase):
                 self.assertTrue(h.hub.status()["demo"])
             finally:
                 h.stop()
+
+
+class HeldUpWindowTests(unittest.TestCase):
+    """
+    On Windows a click inside the helper's window starts "select" mode, and Windows then holds up
+    whatever the program prints. Reported 26 Dec 2026: "No map arriving" in the headset while the
+    plug-in was running. The map must keep flowing whatever the window does.
+    """
+
+    class StuckWindow:
+        """Stands in for a window that takes nothing: write() waits until released."""
+        def __init__(self):
+            self.release = threading.Event()
+            self.waiting = threading.Event()
+        def write(self, text):
+            self.waiting.set()
+            self.release.wait()
+            return len(text)
+        def flush(self):
+            self.release.wait()
+
+    def setUp(self):
+        H.log_flush()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.real_stdout = sys.stdout
+        self.window = self.StuckWindow()
+        sys.stdout = self.window
+
+    def tearDown(self):
+        self.window.release.set()
+        H.log_flush()
+        sys.stdout = self.real_stdout
+        self.tmp.cleanup()
+
+    def test_log_never_waits_for_the_window(self):
+        t0 = time.monotonic()
+        for k in range(2000):                      # more lines than the queue holds
+            H.log(f"line {k}")
+        self.assertLess(time.monotonic() - t0, 1.0, "log() must return at once even when the window takes nothing")
+        self.assertTrue(self.window.waiting.wait(2.0), "the printing thread should be the one that is waiting")
+
+    def test_maps_keep_flowing_while_the_window_is_held_up(self):
+        h = H.Helper(udp_port=0, https_port=0, http_port=0, bind="127.0.0.1", cert_dir=self.tmp.name, quiet=False).start()
+        try:
+            ctx = H.client_context(h.cert_path)
+            raw = socket.create_connection(("127.0.0.1", h.https_port), timeout=5)
+            s = ctx.wrap_socket(raw, server_hostname="127.0.0.1")
+            key = base64.b64encode(os.urandom(16)).decode()
+            host = f"127.0.0.1:{h.https_port}"
+            s.sendall((f"GET /ws HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                       f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: https://{host}\r\n\r\n").encode())
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += s.recv(1)
+            self.assertIn(b" 101 ", head)
+            buf = bytearray()
+            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            got = 0
+            try:
+                for k in range(8):                 # the helper has things to say after the first map: with the
+                    values = [((i + k) % 256) / 255.0 for i in range(200 * 100)]   # window stuck it must not wait
+                    packet = H.build_plugin_packet(values, 200, 100, frame=k + 1, source=0x77, scale=(1e-4, 2e-3))
+                    u.sendto(packet, ("127.0.0.1", h.udp_port))
+                    payload = recv_ws(s, buf, 0x2, timeout=3.0)
+                    if payload is not None and payload[24:] == packet:
+                        got += 1
+                    time.sleep(0.05)
+            finally:
+                u.close()
+                s.close()
+            self.assertTrue(self.window.waiting.is_set(), "the window really was held up during the test")
+            self.assertEqual(got, 8, "every map must reach the page although the window takes no text")
+        finally:
+            h.stop()
 
 
 if __name__ == "__main__":

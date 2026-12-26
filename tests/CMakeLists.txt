@@ -38,10 +38,12 @@ set(SAF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SAF_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 add_subdirectory("${ESV_SAF_DIR}" saf)
 
-# The plug-in's core (same four files the plug-in compiles)
+# The plug-in's core (the same files the plug-in compiles: the four copied from SAF, and
+# E-LAB's esv_map_scale.c, which reads the scale of the 0..1 map)
 add_library(esv_core STATIC
     ${ESV_CORE_DIR}/esv_powermap.c
     ${ESV_CORE_DIR}/esv_powermap_internal.c
+    ${ESV_CORE_DIR}/esv_map_scale.c
 )
 target_link_libraries(esv_core PUBLIC saf)
 if(UNIX)
@@ -54,7 +56,7 @@ target_include_directories(esv_core PUBLIC
 
 enable_testing()
 
-foreach(t test_zylia_bands test_grid_stats test_orientation)
+foreach(t test_zylia_bands test_grid_stats test_orientation test_map_scale test_background_limit)
     add_executable(${t} ${CMAKE_CURRENT_SOURCE_DIR}/${t}.c)
     target_link_libraries(${t} PRIVATE esv_core)
     add_test(NAME ${t} COMMAND ${t})
@@ -74,8 +76,9 @@ if(UNIX)
 endif()
 add_test(NAME test_stream COMMAND test_stream)
 
-# Phase 0 only: the core must still be the SAF "powermap" example, untouched.
-# Remove this test in the first phase that changes the maths (Phase 2).
+# The four core files copied from SAF must still be the SAF "powermap" example, untouched.
+# Phase 2a adds a file beside them (esv_map_scale.c) and changes none of them, so this
+# still holds. Remove this test in the first phase that changes the maths itself.
 add_test(NAME core_unmodified
     COMMAND ${CMAKE_COMMAND}
         -DESV_SAF_DIR=${ESV_SAF_DIR}

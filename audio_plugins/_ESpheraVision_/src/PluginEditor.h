@@ -30,6 +30,7 @@
 #include "log2dSlider.h"
 #include "../../resources/SPARTALookAndFeel.h"
 #include "esv_stream.h"   /* E-LAB: map stream to the Quest helper (Phase 6a Step 2) */
+#include "esv_map_scale.h" /* E-LAB: the lowest and highest values behind the 0..1 map (Phase 2a) */
 
 #ifndef M_PI
   #define M_PI (3.14159265359f)

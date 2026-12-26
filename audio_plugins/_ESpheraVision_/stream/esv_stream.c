@@ -71,10 +71,12 @@ static void put_f32(unsigned char* p, float f)
 size_t esv_stream_build_packet(unsigned char* buf, size_t bufBytes,
                                const float* map, int width, int height,
                                float hfovDeg, float vfovDeg,
-                               int mapMode, unsigned int frameCounter, unsigned int sourceId)
+                               int mapMode, unsigned int frameCounter, unsigned int sourceId,
+                               const float* scale)
 {
     size_t cells, total, i;
     unsigned char* out;
+    int hasScale = 0;
 
     if (buf == NULL || map == NULL || width <= 0 || height <= 0 || width > 65535 || height > 65535)
         return 0;
@@ -97,6 +99,16 @@ size_t esv_stream_build_packet(unsigned char* buf, size_t bufBytes,
     buf[25] = (unsigned char)((mapMode >= 0 && mapMode <= 255) ? mapMode : 0);
     put_u16(buf + 26, sourceId & 0xffffu);
     put_u32(buf + 28, (unsigned int)cells);
+
+    /* the scale: only if both numbers are finite and the right way up */
+    if (scale != NULL) {
+        const float lo = scale[0], hi = scale[1];
+        hasScale = (lo == lo) && (hi == hi) && (lo - lo == 0.0f) && (hi - hi == 0.0f) && (hi >= lo);
+    }
+    put_f32(buf + 32, hasScale ? scale[0] : 0.0f);
+    put_f32(buf + 36, hasScale ? scale[1] : 0.0f);
+    put_u32(buf + 40, hasScale ? ESV_STREAM_FLAG_SCALE : 0u);
+    put_u32(buf + 44, 0u);
 
     out = buf + ESV_STREAM_HEADER_BYTES;
     for (i = 0; i < cells; i++) {
@@ -231,7 +243,7 @@ void esv_stream_destroy(esv_stream* s)
 }
 
 int esv_stream_send_map(esv_stream* s, const float* map, int width, int height,
-                        float hfovDeg, float vfovDeg, int mapMode)
+                        float hfovDeg, float vfovDeg, int mapMode, const float* scale)
 {
     size_t n;
     int sent;
@@ -244,7 +256,7 @@ int esv_stream_send_map(esv_stream* s, const float* map, int width, int height,
             return -1;
     }
     n = esv_stream_build_packet(s->buf, s->bufBytes, map, width, height, hfovDeg, vfovDeg,
-                                mapMode, s->frames + 1, s->sourceId);
+                                mapMode, s->frames + 1, s->sourceId, scale);
     if (n == 0)
         return 0;
     sent = (int)sendto(s->sock, (const char*)s->buf, (int)n, 0,

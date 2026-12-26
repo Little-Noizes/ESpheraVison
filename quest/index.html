@@ -67,14 +67,16 @@
   <h2>Live map</h2>
   <ol>
     <li>Reaper: ESpheraVision window open on the ZM-1 track, map moving. The line above should say that maps are arriving.</li>
-    <li>ZM-1 about 1.5 m from the wall, red dot facing the wall. Play noise through the loudspeaker on the far side, or hold it against the wall.</li>
+    <li>ZM-1 about 1.5 m from the wall, red dot facing the wall. Test sound <b>off</b> for now.</li>
     <li>Press <b>Start live map</b>. Take three points, as the panel says: the top of the mic, the wall straight ahead of the red dot, then the same wall about 1 m to one side.</li>
-    <li>The map appears on the wall, with a white cross on the hotspot. The ring round the cross is the pass mark (5 degrees). A small globe on the mic shows the whole map, in case the loudest direction is not on this wall.</li>
-    <li>You can walk around. Only the mic has to stay where it is. If the mic is moved, hold a pinch for 2 seconds and take the three points again.</li>
-    <li>To check a position: right index finger on the loudspeaker, keep it there, one quick pinch with the left hand. The panel reads how far the hotspot is from that point.</li>
-    <li>Walk 2 m to each side. The hotspot should stay on the loudspeaker.</li>
+    <li><b>Background noise.</b> With the test sound still off and the room as it normally is, make one quick pinch. The page listens for 10 seconds. Stay quiet and still until the panel says <b>Background set</b>.</li>
+    <li>Turn the test sound on: noise through the loudspeaker on the far side, or held against the wall. Only sound louder than the background is drawn. Colours appear on the wall, with a white cross on the hotspot, and the panel reads how far it is above the background. With the sound off again the wall goes clear and the panel says nothing is above the background.</li>
+    <li>You can walk around. Only the mic has to stay where it is.</li>
+    <li>To check a position: right index finger on the loudspeaker, keep it there, one quick pinch with the left hand. The panel reads how far the hotspot is from that point. The ring round the cross is the pass mark (5 degrees).</li>
+    <li>Hold a pinch for <b>2 seconds</b> to listen to the background again: do that if the room changes, or after changing anything in the plug-in window. Hold for <b>4 seconds</b> to take the three points again: do that if the mic is moved. The panel says which while you hold.</li>
   </ol>
-  <p class="note">Colours run blue, green, yellow, red from low to high. Only the upper part of the map is drawn on the wall (option <code>?floor=0.7</code>). The map is the plug-in's 0 to 1 picture, so there is always a brightest spot, even in a quiet room.</p>
+  <p class="note"><b>How the limit works.</b> While it listens, the page keeps for every direction the average level and the loudest level. Afterwards a direction is drawn only if it is louder than its loudest background plus 3 dB (<code>?gate=3</code>). What is drawn is the level less the average background, so a steady background source, a fan say, drops out and a quieter new source elsewhere still shows. Colours run blue, green, yellow, red from low to high within what is drawn (<code>?floor=0.7</code>). A small globe on the mic shows the whole map, in case the source is not on this wall.</p>
+  <p class="note">The decibel figure is a true level difference in Map mode <b>PWD</b> and <b>MVDR</b>. In MUSIC the limit still works, but that map is not a sound level, so no figure is shown. The background step is not offered in the two Log modes. It needs ESpheraVision 0.3.0 or later: an older plug-in sends no levels, and the page then shows the map as before, with its loudest spot always drawn. Other options: <code>?bg=10</code> seconds to listen, <code>?smooth=0.25</code> seconds of averaging (it adds that much lag, 0 for none). To carry on without a background, hold a pinch for 2 seconds at the background step.</p>
   </div>
 
   <div class="hide-in-sim">

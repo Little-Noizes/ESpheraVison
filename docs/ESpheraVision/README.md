@@ -18,6 +18,13 @@ Phase 6a (Quest 3 see-through overlay, proof of concept) is in `quest/`: see
 stream to the plug-in (version 0.2.0) and a helper program. User steps:
 [QUEST-LIVE-MAP.txt](QUEST-LIVE-MAP.txt).
 
+Phase 2a (version 0.3.0, 26 Dec 2026): the background limit for the headset view.
+The plug-in sends the lowest and highest values behind each 0 to 1 map, and the
+headset page listens to the room for 10 seconds and then draws only what is above
+that background. The maths in `core/` is unchanged. What it is, what was tried and
+what is left of the roadmap's Phase 2 is in
+[quest/README.md](../../quest/README.md#the-background-limit-roadmap-phase-2a-page-helper-and-plug-in-030).
+
 | Phase 0 item | State |
 |---|---|
 | SPARTA brought in with its full history (`main`) | done |
@@ -69,7 +76,7 @@ Open after the gate:
 | Shown in Reaper as | VST3: ESpheraVision (E-LAB) |
 | Manufacturer code | `Elab` |
 | Plug-in code | `Esv1` |
-| Version | 0.2.0 (0.1.0 was the Phase 0 build) |
+| Version | 0.3.0 (0.1.0 was the Phase 0 build, 0.2.0 added the map stream) |
 | CMake target | `espheravision_VST3` |
 | Repository | `Little-Noizes/ESpheraVison` (the repository name is missing an "i") |
 
@@ -193,6 +200,8 @@ Notes:
 | `cmake/EsvPatchSaf.cmake`, `patches/` | SAF fix (see `patches/README.md`) |
 | `audio_plugins/_ESpheraVision_/stream/` | New in 0.2.0. Sends the finished display map to the Quest helper on the same computer, one UDP datagram per map. Plain C, no JUCE, no SAF. Called from the window's timer, never from the audio thread |
 | `audio_plugins/_ESpheraVision_/src/PluginEditor.*` | 0.2.0: opens the stream, sends each map after it is drawn, and reports the stream in the About box |
+| `audio_plugins/_ESpheraVision_/core/esv_map_scale.*` | New in 0.3.0, E-LAB's own. Reads the lowest and highest values the core used for the latest 0 to 1 map. Changes nothing in the four copied files |
+| `audio_plugins/_ESpheraVision_/stream/`, `src/PluginEditor.*` | 0.3.0: those two values are sent with each map (header 48 bytes, was 32) |
 | `quest/` | New. The Quest see-through web page and its helper program (`quest/README.md`) |
 | `tests/` | New |
 | `.github/workflows/esv-ci.yml` | New |

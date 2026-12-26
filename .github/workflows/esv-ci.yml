@@ -59,7 +59,7 @@ jobs:
       - name: Show the numbers each test prints
         if: always()
         run: |
-          for t in test_zylia_bands test_grid_stats test_orientation test_stream; do
+          for t in test_zylia_bands test_grid_stats test_orientation test_stream test_map_scale test_background_limit; do
             echo "=== $t"
             ./build-tests/$t || true
           done
@@ -350,7 +350,7 @@ jobs:
         run: |
           ctest --test-dir build-tests -C Release --output-on-failure
           $failed = $LASTEXITCODE
-          foreach ($t in "test_zylia_bands", "test_grid_stats", "test_orientation", "test_stream") {
+          foreach ($t in "test_zylia_bands", "test_grid_stats", "test_orientation", "test_stream", "test_map_scale", "test_background_limit") {
             "=== $t"
             & "build-tests/Release/$t.exe"
           }

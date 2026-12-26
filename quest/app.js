@@ -1,7 +1,9 @@
 /*
- * ESpheraVision, Quest see-through viewer. Roadmap Phase 6a.
+ * ESpheraVision, Quest see-through viewer. Roadmap Phase 6a, and Phase 2a for the background.
  *   Step 1: registration test (fixed test spots on the wall).
  *   Step 2: live map (the plug-in's map drawn on the wall).
+ *   Phase 2a: background limit. The page listens to the room for 10 seconds with the test
+ *             sound off, then draws only sound that is above that background.
  *
  * What this page does
  *   1. Opens the Quest browser's see-through mode (WebXR "immersive-ar"). The page only
@@ -13,6 +15,11 @@
  *      mic to that point, marks the hotspot, and lets the user touch the loudspeaker to
  *      read how far the hotspot is from it. The map comes from the helper program on the
  *      computer (quest/helper), which gets it from the plug-in window. See stream.js.
+ *   5. Background limit (live map only, after the three points): one pinch starts a 10 second
+ *      listen. For every direction the page keeps the average level and the loudest level it
+ *      heard. Afterwards a direction is drawn only if it is louder than the loudest background
+ *      there plus 3 dB, and what is drawn is the level less the average background. Needs
+ *      plug-in 0.3.0 or later, which sends the scale of its map (stream.js, Background).
  *
  * Controls
  *   The dot   = the measuring point: right index fingertip, or the front of the right
@@ -21,7 +28,9 @@
  *   Confirm   = one quick pinch with the OTHER hand, or a trigger.
  *               The point taken is where the dot was last held still before the press
  *               (geometry.js, stablePoint), so the press itself does not move it.
- *   Start again = hold the trigger or pinch for 2 s.
+ *   Start again = hold the trigger or pinch for 2 s. In the live map: 2 s = listen to the
+ *               background again, 4 s = take the three points again. The panel says which
+ *               while the press is held.
  *   The panel = floats straight ahead, just above the middle of the view, and follows the
  *               head (geometry.js, panelTarget). It was to one side until 0.2.0, which put it
  *               out of view on the headset.
@@ -38,6 +47,10 @@
  *   ?pup=16     panel: degrees above the middle of the view (negative = below)
  *   ?pdist=0.7  panel: metres from the head
  *   ?beep=0     no confirmation sound when a point is taken
+ *   ?bg=10      background: seconds to listen
+ *   ?gate=3     background: decibels a direction must be above its loudest background to be drawn
+ *   ?smooth=0.25 background: seconds of averaging of the levels before they are compared
+ *               (0 = none). It adds that much lag to the picture.
  *   ?sim        preview with made-up points, no headset needed
  *   ?demo       live map with a made-up moving hotspot, no helper needed (?demo=20,10 fixes it
  *               at azimuth 20 deg left, elevation 10 deg up)
@@ -45,9 +58,9 @@
  */
 import * as THREE from './vendor/three/three.module.min.js';
 import { register, testSpots, checkPoint, stablePoint, direction, hitWall, wallCoords, projectToWall, azEl, landsOnWall, panelTarget, angleSeen, panelStep } from './geometry.js';
-import { parseMessage, findPeak, angleBetween, demoCells, ClockSync, median, MAP_MODES } from './stream.js';
+import { parseMessage, findPeak, angleBetween, ClockSync, median, MAP_MODES, mapLevels, encodeLevels, smoothLevels, Background, gateLevels, demoLevels, LEVEL_MODES, LOG_MODES } from './stream.js';
 
-const VERSION = '0.2.2';
+const VERSION = '0.3.1';
 const BUILD = '26 Dec 2026';
 
 const query = new URLSearchParams(location.search);
@@ -72,6 +85,12 @@ const PANEL_DIST = Math.min(2, Math.max(0.4, numParam('pdist', 0.7)));
 const PANEL_FREE_DEG = 10;       // the panel stays put until it is this far from where it should be
 const PANEL_W = 0.46, PANEL_H = 0.3055;   // metres; same shape as its 1024 x 680 drawing
 const BEEP = query.get('beep') !== '0';
+const BG_SECONDS = Math.min(60, Math.max(1, numParam('bg', query.has('sim') ? 2 : 10)));
+const GATE_DB = Math.min(20, Math.max(0, numParam('gate', 3)));
+const SMOOTH_S = Math.min(3, Math.max(0, numParam('smooth', 0.25)));
+const STALL_MS = 6000;           // nothing at all from the helper for this long: the connection is dead, start afresh
+const LISTEN_LEAD_MS = 1000;     // listening starts this long after the pinch, so the pinch itself, and the tail
+                                 // of a test sound that has only just been switched off, are not in it
 const TOUCH_STEPS = ['micTop', 'wallAhead', 'wallSecond'];
 const OTHER = PROBE === 'right' ? 'left' : 'right';
 const WALL_HALF_WIDTH = 2.5, WALL_TOP = 3.0;
@@ -87,7 +106,7 @@ const pageNow = () => performance.timeOrigin + performance.now();
 
 let renderer, scene, camera;
 let runMode = 'test';          // test | live : what the session shows after registration
-let state = 'idle';            // idle | micTop | wallAhead | wallSecond | show | live
+let state = 'idle';            // idle | micTop | wallAhead | wallSecond | show | bgReady | bgListen | live
 let pts = {};                  // touched points, plain [x, y, z]
 let reg = null;                // result of geometry.register
 let spots = [];                // result of geometry.testSpots
@@ -119,7 +138,29 @@ const stream = {
   ws: null, wanted: false, connected: false, everConnected: false,
   frames: 0, map: null, lastArrive: 0, arrivals: [], delays: [],
   status: null, clock: new ClockSync(), pingTimer: 0, retryTimer: 0, demoTimer: 0, error: '',
+  lastHeard: 0,        // when anything at all last came from the helper (a map, its state, an answer to a ping)
+  lastKick: 0,         // when the connection was last dropped on purpose
+  reconnects: 0,       // how many times that has happened
 };
+/* the background limit (roadmap Phase 2a) */
+const bg = {
+  data: null,          // stream.js Background: being filled while listening, in use once set
+  set: false,          // a background is in use
+  t0: 0,               // when the listen was started
+  mode: 0,             // the map mode it was taken in
+  info: null,          // what finish() reported: maps, average, spreadDb
+  avg: null,           // stream.js smoothLevels state: the map's levels averaged over SMOOTH_S
+  levels: null,        // = avg.levels, or null when the map has no levels
+  raw: null,           // scratch: the newest map's levels
+  lastT: 0,            // when the last map went into the average
+  gated: null,         // what is drawn once a background is set, one byte per cell
+  gate: null,          // stream.js gateLevels result for the newest map
+  skipped: false,      // the person chose to carry on without a background
+  why: '',             // why there is no background step: '' | 'no-levels'
+};
+/* the page's own made-up map (?demo) */
+const demo = { on: true, db: 20, fan: null };
+
 /* what is drawn for the live map */
 const live = {
   tex: null, texData: null, texW: 0, texH: 0, materials: [],
@@ -295,7 +336,13 @@ function onSelectEnd(i) {
   const snap = press.snap;
   press = null;
   panelDirty = true;
-  if (held >= HOLD_MS) { restart(); return; }
+  const act = holdAction(held);
+  if (act === 'restart') { restart(); return; }
+  if (act === 'skip') { leaveBackgroundStep(); return; }
+  if (act === 'stop') { bg.data = bg.set ? bg.data : null; state = 'bgReady'; message = 'Listening stopped.'; syncMapShown(); return; }
+  if (act === 'background') { state = 'bgReady'; message = ''; live.peak = null; live.history.length = 0; syncMapShown(); return; }
+  if (state === 'bgReady') { startListen(); return; }      // any quick pinch or trigger: no point is being taken
+  if (state === 'bgListen') return;
   if (!snap) { message = `No hand or controller seen. Hold your ${PROBE} hand in view and try again.`; beep(false); return; }
   // In the three set-up steps a point taken on the move would put the whole map in the wrong
   // place, so it is refused. After two refusals in a row the next one is taken, with a warning,
@@ -308,6 +355,24 @@ function onSelectEnd(i) {
   }
   confirm(snap.p, snap.still);
 }
+
+// What letting go of a held press does, by how long it has been held. null = an ordinary press.
+function holdAction(held) {
+  if (held < HOLD_MS) return null;
+  const long = held >= 2 * HOLD_MS;
+  if (runMode === 'live' && reg) {
+    if (state === 'bgReady') return long ? 'restart' : 'skip';
+    if (state === 'bgListen') return long ? 'restart' : 'stop';
+    if (state === 'live') return (long || !levelsArriving()) ? 'restart' : 'background';
+  }
+  return 'restart';
+}
+const HOLD_WORDS = {
+  restart: () => (runMode === 'live' ? 'take the three points again' : 'start again'),
+  skip: () => (bg.set ? 'keep the background you have' : 'carry on without a background'),
+  stop: () => 'stop listening',
+  background: () => 'listen to the background again',
+};
 
 const usingController = () => probeKind.includes('controller');
 const pointerWord = () => (usingController() ? 'controller' : 'finger');
@@ -331,8 +396,10 @@ function confirm(p, still = true) {
       addMarker(p, 'wall');
       if (runMode === 'live') {
         buildLive();
-        state = 'live';
+        // next: the background step, unless the plug-in sends no levels to do it with
+        if (stream.map && !stream.map.scale) { state = 'live'; bg.why = 'no-levels'; } else state = 'bgReady';
         if (stream.map) onMap(stream.map, false);
+        syncMapShown();
       } else {
         buildWall();
         state = 'show';
@@ -376,6 +443,7 @@ function restart() {
   clearGroup(markers); clearGroup(wallGroup);
   live.wallMesh = null; live.globe = null; live.marker = null; live.materials.length = 0;
   moving = 0; flash = null;
+  bg.data = null; bg.set = false; bg.info = null; bg.gate = null; bg.skipped = false; bg.why = '';
   state = 'micTop';
   panelDirty = true;
 }
@@ -584,7 +652,7 @@ function mapMaterial(full, opacity) {
       uMic: { value: V(reg.mic) }, uF: { value: V(reg.f) }, uL: { value: V(reg.left) }, uU: { value: V(reg.up) },
       uFov: { value: new THREE.Vector2(2 * Math.PI, Math.PI) },
       uHalfCell: { value: new THREE.Vector2(0.5 / live.texW, 0.5 / live.texH) },
-      uFloor: { value: FLOOR }, uOpacity: { value: opacity }, uFull: { value: full ? 1 : 0 }, uHas: { value: stream.map ? 1 : 0 },
+      uFloor: { value: FLOOR }, uOpacity: { value: opacity }, uFull: { value: full ? 1 : 0 }, uHas: { value: 0 },
     },
   });
   live.materials.push(m);
@@ -623,7 +691,62 @@ function buildLive() {
   addMicBall();
 }
 
-// A new map has arrived (or the demo made one).
+// The map is on the wall only in the live state: not during the background step.
+function syncMapShown() {
+  const on = state === 'live' && !!stream.map ? 1 : 0;
+  for (const m of live.materials) m.uniforms.uHas.value = on;
+  panelDirty = true;
+}
+
+const levelsArriving = () => !!(stream.map && stream.map.scale && !LOG_MODES.has(stream.map.mode));
+
+// The background step: one press starts the listen.
+function startListen() {
+  const m = stream.map;
+  if (!m || performance.now() - stream.lastArrive > 1500) {
+    const l = streamLine();
+    message = l.ok ? 'No map is arriving yet, so there is nothing to listen to. Try again in a moment.' : `Cannot listen yet. ${l.text}`;
+    beep(false); panelDirty = true; return;
+  }
+  if (!m.scale) { bg.why = 'no-levels'; state = 'live'; syncMapShown(); return; }
+  if (LOG_MODES.has(m.mode)) {
+    message = 'The background step does not work in the Log map modes. In the plug-in window set Map mode to PWD, then try again.';
+    beep(false); panelDirty = true; return;
+  }
+  bg.data = new Background(m.cells.length);
+  bg.set = false; bg.info = null; bg.gate = null; bg.mode = m.mode; bg.skipped = false;
+  bg.levels = null;                // the running average starts afresh: nothing from before the pinch is carried in
+  bg.t0 = performance.now();
+  state = 'bgListen'; message = '';
+  syncMapShown();
+}
+
+function finishListen() {
+  const r = bg.data.finish({ gateDb: GATE_DB, minMaps: Math.max(8, Math.round(BG_SECONDS * 2)) });
+  if (!r.ok) {
+    bg.data = null; state = 'bgReady';
+    message = `Background not set: ${r.reason}. Check that the map is arriving, then try again.`;
+    beep(false); syncMapShown(); return;
+  }
+  bg.set = true; bg.info = r;
+  state = 'live'; message = '';
+  live.peak = null; live.history.length = 0;
+  showFlash('Background set'); beep(true);          // after the listen, so the tone is not in it
+  if (stream.map) onMap(stream.map, false);
+  syncMapShown();
+  saveResults();
+}
+
+// Hold for 2 s in the background step: carry on without doing it (again).
+function leaveBackgroundStep() {
+  if (!bg.set) { bg.skipped = true; bg.data = null; }
+  state = 'live'; message = '';
+  live.peak = null; live.history.length = 0;
+  if (stream.map) onMap(stream.map, false);
+  syncMapShown();
+}
+
+// A new map has arrived (or the demo made one). isNew = false: draw the same map again.
 function onMap(map, isNew = true) {
   const now = performance.now();
   stream.map = map;
@@ -637,21 +760,51 @@ function onMap(map, isNew = true) {
   }
   if (!renderer) return;
 
+  // Levels and the background limit. `drawn` is what goes on the wall and what the hotspot is
+  // looked for in: the plug-in's own 0..1 map, or, once a background is set, only what is above it.
+  let drawn = map;
+  bg.gate = null;
+  if (map.scale && !LOG_MODES.has(map.mode)) {
+    if (isNew || !bg.levels || bg.levels.length !== map.cells.length) {
+      bg.raw = mapLevels(map, bg.raw);
+      const dt = (now - bg.lastT) / 1000;
+      const alpha = (SMOOTH_S <= 0 || !bg.levels || dt <= 0 || dt > 1.5) ? 1 : 1 - Math.exp(-dt / SMOOTH_S);
+      bg.avg = smoothLevels(bg.levels ? bg.avg : null, bg.raw, alpha);
+      bg.levels = bg.avg.levels;
+      bg.lastT = now;
+      if (state === 'bgListen') {
+        if (map.mode !== bg.mode || map.cells.length !== bg.data.n) {
+          startListen();
+          message = 'The map mode changed while listening, so the listen has started again.';
+        } else if (now - bg.t0 >= LISTEN_LEAD_MS) bg.data.add(bg.levels);
+      }
+    }
+    if (bg.set && bg.mode === map.mode && bg.data.n === map.cells.length) {
+      if (!bg.gated || bg.gated.length !== map.cells.length) bg.gated = new Uint8Array(map.cells.length);
+      bg.gate = gateLevels(bg.levels, bg.data, bg.gated);
+      drawn = { width: map.width, height: map.height, hfov: map.hfov, vfov: map.vfov, cells: bg.gated };
+    }
+  } else {
+    bg.levels = null;
+    if (isNew && !map.scale && state === 'bgReady') { bg.why = 'no-levels'; state = 'live'; }   // an older plug-in: no background step
+  }
+
   // texture
   ensureMapTexture(map.width, map.height);
-  const d = live.texData, c = map.cells;
+  const d = live.texData, c = drawn.cells;
   for (let i = 0, j = 0; i < c.length; i++, j += 4) { d[j] = d[j + 1] = d[j + 2] = c[i]; d[j + 3] = 255; }
   live.tex.needsUpdate = true;
+  const on = state === 'live' ? 1 : 0;
   for (const m of live.materials) {
-    m.uniforms.uHas.value = 1;
+    m.uniforms.uHas.value = on;
     m.uniforms.uFov.value.set(map.hfov * Math.PI / 180, map.vfov * Math.PI / 180);
   }
 
   // hotspot
-  if (reg) {
-    const all = findPeak(map);
+  if (reg && state === 'live') {
+    const all = findPeak(drawn);
     live.peakAll = all;
-    const onWall = findPeak(map, { accept: (az, el) => landsOnWall(reg, az, el, { halfWidth: WALL_HALF_WIDTH, top: WALL_TOP }) });
+    const onWall = findPeak(drawn, { accept: (az, el) => landsOnWall(reg, az, el, { halfWidth: WALL_HALF_WIDTH, top: WALL_TOP }) });
     // "on this wall" only counts if it is the loudest direction, or close to it
     if (onWall && all && onWall.value >= 0.9 * all.value) {
       const dir = direction(reg, onWall.az, onWall.el);
@@ -660,8 +813,19 @@ function onMap(map, isNew = true) {
     while (live.history.length && now - live.history[0].t > 1000) live.history.shift();
     live.peak = smoothedPeak(now, 700);
     if (live.peak && onWall) live.peak.value = onWall.value;
+    // nothing above the background: no hotspot, at once (not after the 0.7 s average runs out)
+    if (bg.gate && !bg.gate.open) { live.peak = null; live.peakAll = null; live.history.length = 0; }
+  } else if (state !== 'live') {
+    live.peak = null; live.peakAll = null;
   }
   panelDirty = true;
+}
+
+// How far the loudest spot is above the background, in decibels. Only for map modes whose values
+// are powers (PWD, MVDR). null if there is nothing to say.
+function overBackgroundDb() {
+  if (!bg.gate || !bg.gate.open || !stream.map || !LEVEL_MODES.has(stream.map.mode)) return null;
+  return Number.isFinite(bg.gate.over) ? 10 * Math.log10(bg.gate.over) : null;
 }
 
 // Average of the recent hotspot directions, as a point on the wall.
@@ -681,7 +845,7 @@ function smoothedPeak(now, spanMs) {
 function updateLiveMarker() {
   if (!live.marker) return;
   const stale = performance.now() - stream.lastArrive > 1500;
-  const pk = stale ? null : live.peak;
+  const pk = (stale || state !== 'live') ? null : live.peak;
   live.marker.visible = !!pk;
   if (!pk) return;
   live.marker.position.copy(V(pk.p)).addScaledVector(V(reg.wall.n), 0.005);
@@ -697,7 +861,7 @@ function liveCheck(p) {
   const ae = azEl(reg, point);
   const d = Math.hypot(point[0] - pk.p[0], point[1] - pk.p[1], point[2] - pk.p[2]);
   const deg = angleBetween(ae.az, ae.el, pk.az, pk.el);
-  return { point, off, d, deg, pass: deg <= PASS_DEG, az: ae.az, el: ae.el, peakAz: pk.az, peakEl: pk.el, peakX: pk.x, peakH: pk.h, ...wallCoords(reg, point) };
+  return { point, off, d, deg, pass: deg <= PASS_DEG, az: ae.az, el: ae.el, peakAz: pk.az, peakEl: pk.el, peakX: pk.x, peakH: pk.h, overDb: overBackgroundDb(), ...wallCoords(reg, point) };
 }
 
 /* ---------------------------------------------------------- map stream */
@@ -711,7 +875,7 @@ function streamInfo() {
     demo: DEMO, connected: stream.connected, frames: stream.frames, fresh,
     rate: fresh ? rate : 0, delayMs: median(stream.delays), rttMs: stream.clock.rtt,
     mode: stream.map ? (MAP_MODES[stream.map.mode] || '') : '',
-    helper: stream.status,
+    helper: stream.status, reconnects: stream.reconnects, error: stream.error,
   };
 }
 
@@ -727,12 +891,18 @@ function connectStream() {
   stream.ws = ws;
   ws.onopen = () => {
     stream.connected = true; stream.everConnected = true; stream.error = ''; panelDirty = true;
-    const ping = () => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping', t0: pageNow() })); };
+    stream.lastHeard = performance.now();
+    const ping = () => {
+      if (stream.ws !== ws) return;
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping', t0: pageNow() }));
+      watchConnection(ws);
+    };
     ping(); setTimeout(ping, 300); setTimeout(ping, 700);
     stream.pingTimer = setInterval(ping, 2000);
     refreshPageStatus();
   };
   ws.onmessage = (e) => {
+    stream.lastHeard = performance.now();
     if (typeof e.data === 'string') {
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
       if (m.type === 'pong') stream.clock.add(m.t0, pageNow(), m.ts);
@@ -741,6 +911,7 @@ function connectStream() {
     }
     const map = parseMessage(e.data);
     if (!map.ok) { stream.error = map.reason; return; }
+    stream.error = '';
     onMap(map);
   };
   ws.onclose = () => {
@@ -750,6 +921,34 @@ function connectStream() {
     scheduleReconnect();
   };
   ws.onerror = () => { stream.error = 'connection to the helper failed'; };
+}
+
+// Drops a connection that has gone quiet and starts a new one.
+// The helper answers every ping and sends its state every second, so silence means the link is
+// dead even though the browser still shows it as open. That happens after the headset has been
+// asleep or off the Wi-Fi for a moment, and the browser can take minutes to notice by itself.
+function dropConnection(ws) {
+  clearInterval(stream.pingTimer);
+  ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+  try { ws.close(); } catch (e) { /* already gone */ }
+  if (stream.ws === ws) stream.ws = null;
+  stream.connected = false; stream.status = null;
+  stream.reconnects++; stream.lastKick = performance.now();
+  panelDirty = true;
+  refreshPageStatus();
+  scheduleReconnect();
+}
+
+function watchConnection(ws) {
+  const now = performance.now();
+  if (!stream.connected || stream.ws !== ws) return;
+  // 1. nothing heard at all
+  if (now - stream.lastHeard > STALL_MS) { dropConnection(ws); return; }
+  // 2. the helper says it has the map, yet none has reached this page for a while: try a fresh connection
+  //    (not if the page cannot read the maps: a new connection would not change that)
+  const h = stream.status;
+  if (h && h.pluginAlive && !stream.error && now - stream.lastArrive > 4000 && now - stream.lastKick > 10000) { dropConnection(ws); return; }
+  refreshPageStatus();
 }
 
 function scheduleReconnect() {
@@ -767,8 +966,13 @@ function startDemoMap() {
     const t = (performance.now() - t0) / 1000;
     const az = DEMO_FIXED ? DEMO_FIXED.az : 25 * Math.sin(2 * Math.PI * t / 16);
     const el = DEMO_FIXED ? DEMO_FIXED.el : 5;
-    onMap({ ok: true, frame: ++frame, width: 200, height: 100, hfov: 360, vfov: 180, mode: 0, source: 0xDE30,
-      cells: demoCells(200, 100, az, el), receivedMs: 0, count: frame });
+    // An even background that wanders a little, plus one source. The source keeps quiet during
+    // the background step, as the real test sound should.
+    const quiet = !demo.on || state === 'bgReady' || state === 'bgListen';
+    const r = () => 2 * Math.random() - 1;
+    const e = encodeLevels(demoLevels(200, 100, az, el, { sourceDb: quiet ? null : demo.db, wander: [r(), r(), r()], fan: demo.fan }));
+    onMap({ ok: true, frame: ++frame, width: 200, height: 100, hfov: 360, vfov: 180, mode: 1, source: 0xDE30,
+      cells: e.cells, scale: e.scale, receivedMs: 0, count: frame });
   };
   tick();
   stream.demoTimer = setInterval(tick, 140);
@@ -778,7 +982,16 @@ function streamLine() {
   const s = streamInfo();
   if (s.demo) return { ok: true, text: 'Demo map, made up by this page. Not from the plug-in.' };
   if (!s.connected) return { ok: false, text: stream.everConnected ? 'Lost the helper on the computer. Trying again...' : 'Connecting to the helper on the computer...' };
-  if (!s.fresh) return { ok: false, text: 'No map arriving. In Reaper, open the ESpheraVision window and check that sound reaches the track.' };
+  if (!s.fresh) {
+    // Say which link is broken. The helper reports whether the plug-in's maps are reaching it.
+    const h = s.helper;
+    if (h && h.pluginAlive) {
+      return { ok: false, text: stream.error
+        ? `The computer is sending the map, but this page cannot read it (${stream.error}). The helper and the plug-in may be from different downloads.`
+        : 'The computer has the map, but it is not reaching the headset. Connecting again...' };
+    }
+    return { ok: false, text: 'No map: the helper on the computer is getting none from the plug-in. In Reaper, open the ESpheraVision window and check that sound reaches the track.' };
+  }
   const helperDemo = s.helper && s.helper.demo;
   const two = s.helper && s.helper.sources > 1 ? ' Two plug-in windows are sending.' : '';
   const age = s.delayMs !== null ? `, ${fmt(Math.max(0, s.delayMs), 0)} ms old on arrival` : '';
@@ -817,10 +1030,23 @@ function stepText() {
       pressShort, keep(runMode === 'live' ? 'the map appears' : 'the test spots appear')] };
     case 'show': return { title: 'Check the spots', numbered: true, lines: [
       `${put} on a taped mark. Keep it there.`, pressShort, 'To start again, hold a pinch for 2 seconds.'] };
+    case 'bgReady': {
+      const again = bg.set;
+      const lines = [
+        'Turn the test sound off. Leave the room as it normally is.',
+        `${ctl ? 'Pull a trigger once' : 'Make one quick pinch'} to start a ${fmt(BG_SECONDS, 0)} second listen.`,
+        'Stay quiet and still until this panel says Background set.'];
+      const notes = ['After that, only sound louder than the background is drawn.',
+        `${again ? 'To keep the background you have' : 'To carry on without this step'}, hold a pinch for 2 seconds.`];
+      if (stream.map && LOG_MODES.has(stream.map.mode)) notes.unshift('The plug-in is in a Log map mode. This step needs another: set Map mode to PWD in the plug-in window.');
+      if (stream.status && stream.status.demo) notes.unshift('The helper is sending its demo map, whose made-up source never stops. Skip this step.');
+      return { title: again ? 'Background noise, again' : 'Background noise', numbered: true, lines, notes };
+    }
+    case 'bgListen': return { title: 'Listening to the background', numbered: false, lines: [] };
     case 'live': return { title: 'Live map', numbered: false, small: true, lines: [
-      'You can walk around. Do not move the mic.',
-      `To check a point: ${put.charAt(0).toLowerCase() + put.slice(1)} on it (the loudspeaker, say), keep it there, then ${ctl ? `pull the ${B} trigger once` : `pinch once with your ${B} hand`}.`,
-      'Mic moved? Hold a pinch for 2 seconds to register again.'] };
+      `${bg.set ? 'Only sound above the background is drawn. ' : ''}You can walk around. Do not move the mic.`,
+      `To check a point: ${A} ${ctl ? 'controller' : 'index finger'} on it, keep it there, ${ctl ? `pull the ${B} trigger once` : `pinch once with the ${B} hand`}.`,
+      levelsArriving() ? 'Hold a pinch 2 s: background again. 4 s: the three points again.' : 'Mic moved? Hold a pinch for 2 seconds to take the three points again.'] };
     default: return { title: '', numbered: false, lines: [] };
   }
 }
@@ -849,6 +1075,19 @@ function skewText() {
 
 const side = (x) => (Math.abs(x) < 0.005 ? 'at C' : `${fmt(Math.abs(x), 2)} m ${x > 0 ? 'right' : 'left'} of C`);
 const dirText = (az, el) => `${fmt(Math.abs(az), 0)} deg ${az >= 0 ? 'left' : 'right'}, ${fmt(Math.abs(el), 0)} deg ${el >= 0 ? 'up' : 'down'}`;
+
+// The line about the background limit in the live state.
+function backgroundLine() {
+  if (bg.set) {
+    if (!stream.map || bg.mode !== stream.map.mode) return { ok: false, text: 'The map mode has changed since the background was taken, so the limit is off. Hold a pinch for 2 seconds to listen again.' };
+    if (!bg.gate || !bg.gate.open) return { ok: true, quiet: true, text: 'Nothing above the background just now.' };
+    const db = overBackgroundDb();
+    return { ok: true, text: db === null ? 'Something is above the background.' : `Loudest spot: ${fmt(db, 0)} dB above the background.` };
+  }
+  if (bg.why === 'no-levels') return { ok: false, text: 'No background limit: this plug-in build sends no levels. It needs ESpheraVision 0.3.0 or later.' };
+  if (stream.map && LOG_MODES.has(stream.map.mode)) return { ok: false, text: 'No background limit in the Log map modes.' };
+  return { ok: false, text: 'No background limit: the map always shows its loudest spot.' };
+}
 
 function hotspotLine() {
   const pk = live.peak;
@@ -880,7 +1119,7 @@ function drawPanel(now) {
   const step = stepText();
   g.fillStyle = '#ffffff'; g.font = `700 50px ${FONT}`;
   g.fillText(step.title, 40, 84, W - 80);
-  const big = TOUCH_STEPS.includes(state);
+  const big = TOUCH_STEPS.includes(state) || state === 'bgReady';
   const px = step.small ? 31 : (big ? 40 : 36), lineH = step.small ? 39 : (big ? 49 : 45);
   g.font = `400 ${px}px ${FONT}`;
   let y = 156;
@@ -892,6 +1131,31 @@ function drawPanel(now) {
     y = wrapText(g, line, 40 + indent, y, W - 80 - indent, lineH) + (step.small ? 2 : 8);
   });
   y += 4;
+
+  if (state === 'bgReady') {
+    g.font = `400 29px ${FONT}`;
+    const sl = streamLine();
+    if (!sl.ok) { g.fillStyle = '#ffb3b3'; y = wrapText(g, sl.text, 40, y, W - 80, 36) + 2; }
+    g.fillStyle = '#c8d3dd';
+    for (const note of step.notes) y = wrapText(g, note, 40, y, W - 80, 36) + 2;
+  }
+
+  if (state === 'bgListen') {
+    const total = BG_SECONDS * 1000, done = Math.max(0, now - bg.t0 - LISTEN_LEAD_MS);
+    const left = Math.max(0, Math.ceil((total - done) / 1000));
+    g.fillStyle = '#ffd166'; g.font = `700 150px ${FONT}`; g.textAlign = 'center';
+    g.fillText(`${left}`, W / 2, 170);
+    g.fillStyle = '#e8eef4'; g.font = `400 40px ${FONT}`;
+    g.fillText('Stay quiet and still. Test sound off.', W / 2, 350);
+    g.textAlign = 'left';
+    g.fillStyle = 'rgba(255,255,255,0.15)'; g.fillRect(60, 420, W - 120, 16);
+    g.fillStyle = '#35d07f'; g.fillRect(60, 420, (W - 120) * Math.min(1, done / total), 16);
+    g.fillStyle = '#8fb8d8'; g.font = `400 29px ${FONT}`;
+    const fresh = performance.now() - stream.lastArrive < 1500;
+    g.fillStyle = fresh ? '#8fb8d8' : '#ffb3b3';
+    if (fresh) g.fillText(`${bg.data ? bg.data.maps : 0} maps heard so far.`, 60, 456, W - 120);
+    else wrapText(g, streamLine().text, 60, 456, W - 120, 36);
+  }
 
   if (state === 'show' && reg) {
     g.fillStyle = '#9fe0c0'; g.font = `400 30px ${FONT}`;
@@ -913,9 +1177,14 @@ function drawPanel(now) {
     const s = streamLine();
     g.fillStyle = s.ok ? '#9fe0c0' : '#ffb3b3';
     y = wrapText(g, s.text, 40, y, W - 80, 37) + 2;
-    const h = hotspotLine();
-    g.fillStyle = h.ok ? '#ffffff' : '#ffd166';
-    y = wrapText(g, h.text, 40, y, W - 80, 37) + 2;
+    const b = backgroundLine();
+    g.fillStyle = b.ok ? '#9fe0c0' : '#ffd166';
+    y = wrapText(g, b.text, 40, y, W - 80, 37) + 2;
+    if (!b.quiet) {                                  // with nothing above the background there is no hotspot to describe
+      const h = hotspotLine();
+      g.fillStyle = h.ok ? '#ffffff' : '#ffd166';
+      y = wrapText(g, h.text, 40, y, W - 80, 37) + 2;
+    }
     g.font = `500 30px ${FONT}`;
     const last = liveChecks.slice(-2);
     const first = liveChecks.length - last.length;
@@ -937,13 +1206,26 @@ function drawPanel(now) {
     wrapText(g, message, 40, H - 166, W - 80, 40);
   }
 
-  // bottom line: the hold-to-start-again bar while a press is held, otherwise what the dot is doing
+  // bottom line: while a press is held, what letting go will do. Otherwise what the dot is doing.
   g.font = `400 28px ${FONT}`;
-  const f = press ? Math.min(1, (now - press.t0) / HOLD_MS) : 0;
-  if (f > 0.25) {
+  const held = press ? now - press.t0 : 0;
+  if (held > 0.25 * HOLD_MS) {
+    const first = holdAction(HOLD_MS), second = holdAction(2 * HOLD_MS);
+    const twoStage = first !== second;
+    const f = Math.min(1, held / (twoStage ? 2 * HOLD_MS : HOLD_MS));
     g.fillStyle = 'rgba(255,255,255,0.15)'; g.fillRect(40, H - 62, W - 80, 10);
     g.fillStyle = '#ffd166'; g.fillRect(40, H - 62, (W - 80) * f, 10);
-    g.fillText(f >= 1 ? 'Let go to start again.' : 'Keep holding to start again. Let go now to carry on.', 40, H - 44);
+    if (twoStage) { g.fillStyle = '#ffffff'; g.fillRect(40 + (W - 80) / 2 - 2, H - 68, 4, 22); }
+    const act = holdAction(held);
+    let text;
+    if (!act) text = `Keep holding to ${HOLD_WORDS[first]()}. Let go now to carry on.`;
+    else if (twoStage && act === first) text = `Let go now: ${HOLD_WORDS[first]()}. Keep holding: ${HOLD_WORDS[second]()}.`;
+    else text = `Let go now: ${HOLD_WORDS[act]()}.`;
+    g.fillStyle = '#ffd166';
+    g.fillText(text, 40, H - 44, W - 80);
+  } else if (state === 'bgReady' || state === 'bgListen') {
+    g.fillStyle = '#8fb8d8';
+    g.fillText(state === 'bgReady' ? 'No point is taken in this step: pinch with either hand.' : 'To stop listening, hold a pinch for 2 seconds.', 40, H - 44, W - 80);
   } else {
     const d = dotLine();
     g.fillStyle = d.colour;
@@ -1002,10 +1284,14 @@ function frame(time) {
       camera.getWorldPosition(tmpA);
       for (const g of markers.children) for (const o of g.children) if (o.userData.billboard) o.lookAt(tmpA);
     }
-    if (state === 'live') {
-      updateLiveMarker();
-      if (now - lastPanelDraw > 500) panelDirty = true;     // keep the stream line current
+    if (state === 'bgListen') {
+      if (now - bg.t0 >= LISTEN_LEAD_MS + BG_SECONDS * 1000) finishListen();
+      else if (now - lastPanelDraw > 200) panelDirty = true;      // the countdown
     }
+    // the preview has no hands to pinch with: it starts the listen by itself
+    if (SIM && state === 'bgReady' && !bg.set && !bg.skipped && stream.map && stream.map.scale && now - stream.lastArrive < 1000) startListen();
+    if (live.marker) updateLiveMarker();
+    if ((state === 'live' || state === 'bgReady') && now - lastPanelDraw > 500) panelDirty = true;     // keep the stream line current
     if (press && now - lastPanelDraw > 80) panelDirty = true;
     if (flash && now >= flash.until) { flash = null; panelDirty = true; }
     if (panelDirty) { drawPanel(now); panelDirty = false; lastPanelDraw = now; }
@@ -1040,9 +1326,15 @@ function resultsText() {
     L.push(`Map: ${s.demo ? 'demo made by the page' : (s.helper && s.helper.demo ? 'demo made by the helper' : 'from the plug-in' + (s.mode ? ', ' + s.mode : ''))}, ${stream.frames} maps received, ${fmt(s.rate, 1)} a second at the end`);
     L.push(`Age of a map when it reached the headset (helper to page): ${s.delayMs === null ? 'not measured' : fmt(Math.max(0, s.delayMs), 0) + ' ms (middle of the last 15)'}${s.rttMs === null ? '' : ', network round trip ' + fmt(s.rttMs, 0) + ' ms'}`);
     L.push(`Display: values below ${fmt(FLOOR, 2)} not drawn, pass mark ${fmt(PASS_DEG, 1)} deg`);
+    if (bg.set && bg.info) {
+      L.push(`Background limit: set from a ${fmt(BG_SECONDS, 0)} s listen (${bg.info.maps} maps, ${MAP_MODES[bg.mode] || 'mode ' + bg.mode}). A direction is drawn only above its loudest background + ${fmt(GATE_DB, 1)} dB. Levels averaged over ${fmt(SMOOTH_S, 2)} s.`);
+      L.push(`Background: ${bg.info.spreadDb === null ? 'evenness not known' : 'loudest direction ' + fmt(bg.info.spreadDb, 1) + ' dB above the quietest'}${LEVEL_MODES.has(bg.mode) ? '' : '. In this map mode the values are not sound levels'}.`);
+    } else {
+      L.push(`Background limit: not used (${bg.why === 'no-levels' ? 'the plug-in sent no levels: needs ESpheraVision 0.3.0 or later' : bg.skipped ? 'step skipped' : 'not set'}).`);
+    }
     L.push(`Hotspot checks (${liveChecks.length}). x = metres right of mark C, h = metres above floor:`);
     liveChecks.forEach((c, k) => {
-      L.push(`  ${k + 1}. touched x ${fmt(c.x, 3)}, h ${fmt(c.h, 3)}; hotspot x ${fmt(c.peakX, 3)}, h ${fmt(c.peakH, 3)}; apart ${fmt(c.d * 100, 1)} cm = ${fmt(c.deg, 2)} deg from the mic, ${c.pass ? 'PASS' : 'OVER'}; touched point off wall plane ${fmt(c.off * 100, 1)} cm; probe ${c.probe}`);
+      L.push(`  ${k + 1}. touched x ${fmt(c.x, 3)}, h ${fmt(c.h, 3)}; hotspot x ${fmt(c.peakX, 3)}, h ${fmt(c.peakH, 3)}; apart ${fmt(c.d * 100, 1)} cm = ${fmt(c.deg, 2)} deg from the mic, ${c.pass ? 'PASS' : 'OVER'}${c.overDb === null || c.overDb === undefined ? '' : `; hotspot ${fmt(c.overDb, 1)} dB above the background`}; touched point off wall plane ${fmt(c.off * 100, 1)} cm; probe ${c.probe}`);
     });
   }
   return L.join('\n');
@@ -1110,7 +1402,7 @@ function startPreview(mode) {
     const back = Math.max(2.7, 1.2 / (Math.tan(camera.fov * Math.PI / 360) * aspect));
     camera.position.set(0.3, 1.6, -1.5 + back);
     camera.lookAt(0, 1.45, -1.5);
-    panel.position.set(0.3, 1.02, -1.5 + back - 1.0); panel.lookAt(camera.position); panelPlaced = true;
+    panel.position.set(0.3, 1.09, -1.5 + back - 1.0); panel.lookAt(camera.position); panelPlaced = true;
   };
   framePreview();
   window.addEventListener('resize', framePreview);
@@ -1198,10 +1490,20 @@ window.__esv = {
   get checks() { return checks; }, get liveChecks() { return liveChecks; },
   get probeKind() { return probeKind; }, get message() { return message; },
   get probeReady() { return probeReady; }, get frameMs() { return frameMs; }, get flash() { return flash ? flash.text : ''; },
-  get panel() { return panelView(); }, panelImage() { drawPanel(performance.now()); return panelCanvas.toDataURL('image/png'); }, get panelText() { const t = stepText(); return [t.title, ...t.lines].join(' | '); },
+  get panel() { return panelView(); }, panelImage() { drawPanel(performance.now()); return panelCanvas.toDataURL('image/png'); }, get panelText() { const t = stepText(); return [t.title, ...t.lines, ...(t.notes || [])].join(' | '); },
   get peak() { return live.peak; }, get peakAll() { return live.peakAll; },
   get stream() { return streamInfo(); }, get helperPresent() { return helperPresent; },
   get markerVisible() { return !!(live.marker && live.marker.visible); },
+  get background() {
+    return { set: bg.set, maps: bg.data ? bg.data.maps : 0, mode: bg.mode, why: bg.why, skipped: bg.skipped,
+      open: !!(bg.gate && bg.gate.open), above: bg.gate ? bg.gate.above : 0, overDb: overBackgroundDb(),
+      line: backgroundLine().text, seconds: BG_SECONDS, gateDb: GATE_DB, spreadDb: bg.info ? bg.info.spreadDb : null };
+  },
+  demo,                                         // the page's made-up map: demo.on, demo.db, demo.fan
+  // For the tests: makes this page deaf to the helper, the way a dead connection is, without closing it.
+  testStall() { if (stream.ws) { stream.ws.onmessage = null; stream.lastHeard = performance.now(); } },
+  get streamLine() { return streamLine().text; },
+  holdText(ms) { const a = holdAction(ms); return a ? HOLD_WORDS[a]() : ''; },
   resultsText,
   // Colour drawn at a point in the room, [r, g, b, a] 0..255. Preview only (one flat screen).
   pixelAt(point) {

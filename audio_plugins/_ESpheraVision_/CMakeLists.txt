@@ -6,7 +6,9 @@ cmake_minimum_required(VERSION 3.15)
 # About box and build set-up differ. See docs/ESpheraVision/README.md.
 # Phase 6a Step 2 (version 0.2.0): the window also sends the finished map to the
 # Quest helper on the same computer (stream/). The maths is unchanged.
-project(espheravision VERSION 0.2.0)
+# Phase 2a (version 0.3.0): the lowest and highest values behind each 0..1 map are sent
+# with it (core/esv_map_scale.c reads them). The maths is still unchanged.
+project(espheravision VERSION 0.3.0)
 message(STATUS "  ${PROJECT_NAME}")
 
 # SPARTA copies every plug-in into the system plug-in folder after the build,
@@ -24,6 +26,9 @@ add_library(esv_core STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/core/esv_powermap.c
     ${CMAKE_CURRENT_SOURCE_DIR}/core/esv_powermap_internal.h
     ${CMAKE_CURRENT_SOURCE_DIR}/core/esv_powermap_internal.c
+    # E-LAB's own, Phase 2a: reads the scale the core used for the 0..1 map. Changes nothing above.
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/esv_map_scale.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/esv_map_scale.c
 )
 target_link_libraries(esv_core PRIVATE saf)
 target_include_directories(esv_core

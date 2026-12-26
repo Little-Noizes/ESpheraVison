@@ -7,12 +7,16 @@ import assert from 'node:assert/strict';
 import {
   parseMessage, parsePluginPacket, buildMessage, cellDirection, directionToMap, sampleMap,
   findPeak, angleBetween, demoCells, ClockSync, median,
+  mapLevels, encodeLevels, smoothLevels, Background, gateLevels, demoLevels, LEVEL_MODES, LOG_MODES,
 } from '../stream.js';
 import { register, stablePoint, landsOnWall, direction, hitWall, wallCoords } from '../geometry.js';
 
 // The fixed example packet. The plug-in's own builder (tests/test_stream.c, GOLDEN) and the
 // helper (quest/helper/test_helper.py, GOLDEN_PACKET) are checked against the same bytes.
-const GOLDEN_HEX = '4553564d' + '0100' + '2000' + '07000000' + '0400' + '0200' + '0000b443' + '00003443'
+const GOLDEN_HEX = '4553564d' + '0100' + '3000' + '07000000' + '0400' + '0200' + '0000b443' + '00003443'
+  + '01' + '01' + '3412' + '08000000' + '0000003f' + '00000040' + '01000000' + '00000000' + '004080ff00ff00ff';
+// The same example as plug-in 0.2.0 sent it: 32-byte header, no scale. Must still be read.
+const GOLDEN_HEX_020 = '4553564d' + '0100' + '2000' + '07000000' + '0400' + '0200' + '0000b443' + '00003443'
   + '01' + '01' + '3412' + '08000000' + '004080ff00ff00ff';
 const hexToBuffer = (hex) => Uint8Array.from(hex.match(/../g).map((h) => parseInt(h, 16))).buffer;
 const close = (a, b, tol, label) => assert.ok(Math.abs(a - b) <= tol, `${label}: ${a} vs ${b} (tolerance ${tol})`);
@@ -22,14 +26,37 @@ test('the page reads the same example packet as the plug-in writes', () => {
   assert.equal(p.ok, true);
   assert.deepEqual([p.frame, p.width, p.height, p.hfov, p.vfov, p.mode, p.source], [7, 4, 2, 360, 180, 1, 0x1234]);
   assert.deepEqual([...p.cells], [0x00, 0x40, 0x80, 0xff, 0x00, 0xff, 0x00, 0xff]);
+  assert.deepEqual(p.scale, { min: 0.5, max: 2 }, 'the scale: byte 0 stands for 0.5, byte 255 for 2.0');
+  assert.deepEqual([...mapLevels(p)].map((v) => +v.toFixed(4)), [0.5, 0.8765, 1.2529, 2, 0.5, 2, 0.5, 2]);
+});
+
+test('a map from plug-in 0.2.0 (32-byte header) is still read, with no scale', () => {
+  const p = parsePluginPacket(hexToBuffer(GOLDEN_HEX_020));
+  assert.equal(p.ok, true);
+  assert.deepEqual([p.frame, p.width, p.height, p.mode, p.source], [7, 4, 2, 1, 0x1234]);
+  assert.deepEqual([...p.cells], [0x00, 0x40, 0x80, 0xff, 0x00, 0xff, 0x00, 0xff]);
+  assert.equal(p.scale, null);
+  // a 48-byte header with the flag clear, or with a scale that is not a number, also means no scale
+  const noFlag = hexToBuffer(GOLDEN_HEX); new DataView(noFlag).setUint32(40, 0, true);
+  assert.equal(parsePluginPacket(noFlag).scale, null);
+  const nan = hexToBuffer(GOLDEN_HEX); new DataView(nan).setFloat32(32, NaN, true);
+  assert.equal(parsePluginPacket(nan).scale, null);
+  const upsideDown = hexToBuffer(GOLDEN_HEX); new DataView(upsideDown).setFloat32(32, 3, true);
+  assert.equal(parsePluginPacket(upsideDown).scale, null);
 });
 
 test('a helper message round trip keeps every field', () => {
   const cells = demoCells(200, 100, 20, 10);
   const buf = buildMessage({ cells, width: 200, height: 100, mode: 2, frame: 77, source: 9, receivedMs: 1766700000123.5, count: 5 });
-  assert.equal(buf.byteLength, 24 + 32 + 20000);
+  assert.equal(buf.byteLength, 24 + 48 + 20000);
   const m = parseMessage(buf);
   assert.equal(m.ok, true);
+  assert.equal(m.scale, null);
+  const withScale = parseMessage(buildMessage({ cells, width: 200, height: 100, scale: { min: 0.25, max: 8 } }));
+  assert.deepEqual(withScale.scale, { min: 0.25, max: 8 });
+  const old = buildMessage({ cells, width: 200, height: 100, oldHeader: true });
+  assert.equal(old.byteLength, 24 + 32 + 20000);
+  assert.equal(parseMessage(old).ok, true);
   assert.deepEqual([m.frame, m.width, m.height, m.mode, m.source, m.count, m.receivedMs], [77, 200, 100, 2, 9, 5, 1766700000123.5]);
   assert.deepEqual([...m.cells.slice(0, 50)], [...cells.slice(0, 50)]);
   assert.equal(m.cells.length, 20000);
@@ -217,4 +244,133 @@ test('held still is still seen when the headset draws slowly, if the window is t
   }
   // at the headset's normal 72 frames a second the window stays 150 ms
   assert.equal(Math.min(450, Math.max(150, 3 * 14)), 150);
+});
+
+// ---- background limit (roadmap Phase 2a)
+
+const W = 200, H = 100;
+const dB = (ratio) => 10 * Math.log10(ratio);
+// repeatable random numbers, so the tests give the same result every time
+const rng = (seed) => () => {
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const wanderer = (seed) => { const r = rng(seed); return () => [2 * r() - 1, 2 * r() - 1, 2 * r() - 1]; };
+// one map the way it reaches the page: made-up levels, packed to bytes with a scale, unpacked again
+const throughTheWire = (levels) => { const e = encodeLevels(levels); return mapLevels({ cells: e.cells, scale: e.scale }); };
+// listens to `maps` background maps and returns the Background
+const listen = (maps, next, extra = {}) => {
+  const bg = new Background(W * H);
+  for (let k = 0; k < maps; k++) bg.add(throughTheWire(demoLevels(W, H, 0, 0, { sourceDb: null, wander: next(), ...extra })));
+  const r = bg.finish({ gateDb: 3 });
+  assert.equal(r.ok, true);
+  return bg;
+};
+const asMap = (cells) => ({ width: W, height: H, hfov: 360, vfov: 180, cells });
+
+test('levels survive being packed into bytes and unpacked', () => {
+  const levels = demoLevels(W, H, 20, 10, { sourceDb: 15, wander: [0.3, -0.8, 0.5] });
+  const e = encodeLevels(levels);
+  const back = mapLevels({ cells: e.cells, scale: e.scale });
+  const step = (e.scale.max - e.scale.min) / 255;
+  let worst = 0;
+  for (let i = 0; i < levels.length; i++) worst = Math.max(worst, Math.abs(back[i] - levels[i]));
+  assert.ok(worst <= step * 0.51, `worst error ${worst} is within half a byte step ${step}`);
+  assert.equal(Math.max(...e.cells), 255); assert.equal(Math.min(...e.cells), 0);
+});
+
+test('with a background set, a quiet room shows nothing', () => {
+  const next = wanderer(1);
+  const bg = listen(70, next);                       // 10 seconds at 7 maps a second
+  const out = new Uint8Array(W * H);
+  let opened = 0;
+  for (let k = 0; k < 400; k++) {                    // about a minute of the same background
+    if (gateLevels(throughTheWire(demoLevels(W, H, 0, 0, { sourceDb: null, wander: next() })), bg, out).open) opened++;
+  }
+  assert.equal(opened, 0, 'the gate stayed shut for all 400 maps');
+  assert.equal(Math.max(...out), 0, 'and nothing was drawn');
+});
+
+test('a source above the background shows, in the right place, with the right level', () => {
+  const next = wanderer(2);
+  const bg = listen(70, next);
+  const out = new Uint8Array(W * H);
+  for (const [az, el, db] of [[20, 10, 10], [-60, -5, 20], [150, 30, 40]]) {
+    const g = gateLevels(throughTheWire(demoLevels(W, H, az, el, { sourceDb: db, wander: next() })), bg, out);
+    assert.equal(g.open, true, `${db} dB source opens the gate`);
+    close(dB(g.over), db, 1.0, `${db} dB source reads its level above the background`);
+    const pk = findPeak(asMap(out));
+    assert.ok(angleBetween(pk.az, pk.el, az, el) < 0.6, `hotspot within 0.6 deg of (${az}, ${el}): got (${pk.az.toFixed(2)}, ${pk.el.toFixed(2)})`);
+  }
+});
+
+test('the limit: loudest background plus 3 dB', () => {
+  const next = wanderer(3);
+  const bg = listen(70, next);
+  const out = new Uint8Array(W * H);
+  // The made-up background wanders up to about 1.6 dB over its average. Plus 3 dB = about 4.6 dB.
+  const open = (db) => gateLevels(throughTheWire(demoLevels(W, H, 20, 10, { sourceDb: db, wander: next() })), bg, out).open;
+  assert.equal(open(2), false, 'a source 2 dB over the background stays hidden');
+  assert.equal(open(3.5), false, 'so does one 3.5 dB over');
+  assert.equal(open(6), true, 'one 6 dB over shows');
+  // a different limit can be asked for
+  const strict = new Background(W * H);
+  const n2 = wanderer(3);
+  for (let k = 0; k < 70; k++) strict.add(throughTheWire(demoLevels(W, H, 0, 0, { sourceDb: null, wander: n2() })));
+  strict.finish({ gateDb: 10 });
+  assert.equal(gateLevels(throughTheWire(demoLevels(W, H, 20, 10, { sourceDb: 6, wander: n2() })), strict, out).open, false, 'with a 10 dB limit, 6 dB stays hidden');
+  assert.equal(gateLevels(throughTheWire(demoLevels(W, H, 20, 10, { sourceDb: 14, wander: n2() })), strict, out).open, true, 'and 14 dB shows');
+});
+
+test('a steady background source drops out, and a quieter new source still shows', () => {
+  const next = wanderer(4);
+  const fan = { az: 120, el: 0, db: 15 };            // a fan: 15 dB over the rest, there the whole time
+  const bg = listen(70, next, { fan });
+  const out = new Uint8Array(W * H);
+  let opened = 0;
+  for (let k = 0; k < 100; k++) if (gateLevels(throughTheWire(demoLevels(W, H, 0, 0, { sourceDb: null, wander: next(), fan })), bg, out).open) opened++;
+  assert.equal(opened, 0, 'the fan alone shows nothing');
+  const g = gateLevels(throughTheWire(demoLevels(W, H, -30, 5, { sourceDb: 8, wander: next(), fan })), bg, out);
+  assert.equal(g.open, true, 'a new source 8 dB over the background, 7 dB quieter than the fan, shows');
+  const pk = findPeak(asMap(out));
+  assert.ok(angleBetween(pk.az, pk.el, -30, 5) < 1.0, `the hotspot is on the new source, not the fan: (${pk.az.toFixed(1)}, ${pk.el.toFixed(1)})`);
+  assert.equal(out[50 * W + Math.round((120 + 180) / 1.8)], 0, 'nothing is drawn at the fan');
+});
+
+test('a few stray cells over the limit are not a source', () => {
+  const next = wanderer(5);
+  const bg = listen(70, next);
+  const out = new Uint8Array(W * H);
+  const levels = demoLevels(W, H, 0, 0, { sourceDb: null, wander: [0, 0, 0] });
+  for (let i = 0; i < 6; i++) levels[4000 + i] *= 100;      // six cells, far over
+  const g = gateLevels(levels, bg, out);
+  assert.equal(g.open, false); assert.equal(g.above, 6); assert.equal(Math.max(...out), 0);
+});
+
+test('listening needs enough maps, and smoothing follows a change at the asked rate', () => {
+  const few = new Background(8);
+  for (let k = 0; k < 5; k++) few.add(new Float32Array(8).fill(1));
+  const r = few.finish({ minMaps: 10 });
+  assert.equal(r.ok, false); assert.match(r.reason, /only 5 maps/);
+  // the average is taken in decibels: half way between 1 and 100 is 10, not 50.5
+  let keep = smoothLevels(null, Float32Array.of(1, 1, 0));
+  assert.deepEqual([...keep.levels], [1, 1, 0]);
+  keep = smoothLevels(keep, Float32Array.of(100, 1, 0), 0.5);
+  close(keep.levels[0], 10, 1e-4, 'half way in decibels'); close(keep.levels[1], 1, 1e-6, 'unchanged cell');
+  assert.ok(keep.levels[2] >= 0 && keep.levels[2] < 1e-20, 'a cell at zero stays at zero and does not break the logarithm');
+  keep = smoothLevels(keep, Float32Array.of(3, 1, 0), 1);
+  assert.deepEqual([...keep.levels], [3, 1, 0]);
+  // a loud sound that stops: the ghost is short, and no longer for a louder sound
+  const ghost = (db) => {
+    let k = smoothLevels(null, Float32Array.of(Math.pow(10, db / 10)));
+    const alpha = 1 - Math.exp(-0.14 / 0.25);                  // 7 maps a second, 0.25 s averaging
+    let maps = 0;
+    while (k.levels[0] > Math.pow(10, 4.6 / 10) && maps < 100) { k = smoothLevels(k, Float32Array.of(1), alpha); maps++; }
+    return maps * 0.14;
+  };
+  assert.ok(ghost(20) <= 0.45, `20 dB sound gone from the picture within 0.45 s of stopping: ${ghost(20).toFixed(2)} s`);
+  assert.ok(ghost(40) <= 0.75, `40 dB sound gone within 0.75 s: ${ghost(40).toFixed(2)} s`);
+  assert.ok(LEVEL_MODES.has(1) && LEVEL_MODES.has(2) && !LEVEL_MODES.has(4) && LOG_MODES.has(5) && LOG_MODES.has(7));
 });

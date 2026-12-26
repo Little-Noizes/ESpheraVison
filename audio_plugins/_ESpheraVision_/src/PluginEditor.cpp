@@ -546,13 +546,19 @@ void PluginEditor::timerCallback()
             overlayIncluded->refreshPowerMap(dirs_deg, pmap, nDirs, pmapWidth, hfov, aspectRatio);
 
             /* E-LAB, Phase 6a Step 2: send the same finished map to the Quest helper.
-               One local UDP datagram, never blocks, harmless if nothing is listening. */
+               One local UDP datagram, never blocks, harmless if nothing is listening.
+               Phase 2a: with it go the lowest and highest values the core used to make this
+               0..1 map, so the headset view can tell sound above the background from the
+               background. Read here, before the next map is asked for below. */
             if (mapStream != nullptr && pmap != nullptr && pmapWidth > 0 && aspectRatio > 0) {
                 const int pmapHeight = (int)((float)pmapWidth/(float)aspectRatio + 0.5f);
-                if (pmapHeight > 0 && nDirs == pmapWidth*pmapHeight)
+                if (pmapHeight > 0 && nDirs == pmapWidth*pmapHeight) {
+                    float mapScale[2] = { 0.0f, 0.0f };
+                    const bool haveScale = esv_map_scale_get(hPm, pmap, &mapScale[0], &mapScale[1]) == 1;
                     esv_stream_send_map(mapStream, pmap, pmapWidth, pmapHeight,
                                         (float)hfov, (float)hfov/(float)aspectRatio,
-                                        powermap_getPowermapMode(hPm));
+                                        powermap_getPowermapMode(hPm), haveScale ? mapScale : nullptr);
+                }
             }
         }
         if(overlayIncluded->getFinishedRefresh()){

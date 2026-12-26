@@ -6,10 +6,15 @@ Browser tests for the Quest see-through page, with no headset.
   2. Emulated Quest 3 (Meta's IWER emulator): the real see-through code path is run:
      session start, controller registration, checks, hold-to-restart, then hands.
   3. Live map, desktop preview with a made-up hotspot: the hotspot is drawn at the right
-     place on the wall, read back from the picture itself.
-  4. Live map, emulated Quest 3 with a made-up hotspot: registration, hotspot, checks.
+     place on the wall, read back from the picture itself. Background limit: with the source
+     off, or too quiet, nothing is drawn.
+  4. Live map, emulated Quest 3 with a made-up hotspot: registration, the background step,
+     hotspot, checks, and what holding a press does.
   5. Live map end to end: the helper program is started, maps are sent to it the way the
-     plug-in sends them, and the page in the emulated headset must show them.
+     plug-in sends them, and the page in the emulated headset must show them, background
+     step included.
+  6. The same with maps as plug-in 0.2.0 sent them (no levels): no background step, and the
+     page says why.
 
 These tests prove the page logic. They do not prove tracking accuracy or how the
 see-through picture lines up: that is what the test on the real headset is for.
@@ -284,8 +289,15 @@ def main():
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(base + "/index.html?sim&demo=20,10")
+        page.wait_for_function("window.__esv && __esv.state === 'bgListen'", timeout=15000)
+        chk.ok(True, "after the three points the page listens to the background (2 s in the preview)")
         page.wait_for_function("window.__esv && __esv.state === 'live' && __esv.peak", timeout=15000)
-        page.wait_for_timeout(900)
+        b = page.evaluate("__esv.background")
+        chk.ok(b["set"] and b["maps"] >= 8, "background set from the listen", f"{b['maps']} maps")
+        page.wait_for_timeout(1200)
+        b = page.evaluate("__esv.background")
+        chk.ok(b["open"] and b["overDb"] is not None and abs(b["overDb"] - 20) < 1.5,
+               "made-up source reads 20 dB above the background", b["line"])
         # where a tape measure puts that direction: mic centre 1.5 m up, 1.5 m from the wall
         ex_x = -1.5 * math.tan(math.radians(20))                       # left of C is negative
         ex_h = 1.5 + (1.5 / math.cos(math.radians(20))) * math.tan(math.radians(10))
@@ -310,6 +322,30 @@ def main():
         chk.ok(st["demo"] and st["frames"] >= 3 and 4 < st["rate"] < 10, "made-up maps arrive about 7 a second",
                f"{st['frames']} maps, {st['rate']:.1f} a second")
         page.screenshot(path=os.path.join(args.shots, "live-preview.png"))
+
+        # the background limit, read from the picture itself
+        spot = f"[{ex_x + 0.1}, {ex_h + 0.1}, {z}]"
+        page.evaluate("__esv.demo.on = false")                         # test sound off
+        page.wait_for_timeout(1500)
+        b = page.evaluate("__esv.background")
+        px = page.evaluate(f"__esv.pixelAt({spot})")
+        chk.ok(not b["open"] and "Nothing above the background" in b["line"], "source off: the page says nothing is above the background", b["line"])
+        chk.ok(abs(px[0] - 58) < 25 and abs(px[1] - 66) < 25 and abs(px[2] - 77) < 25 and not page.evaluate("__esv.markerVisible"),
+               "source off: nothing is drawn where the hotspot was, and the cross is gone", str(px))
+        page.screenshot(path=os.path.join(args.shots, "live-preview-quiet.png"))
+        page.evaluate("__esv.demo.db = 2; __esv.demo.on = true")       # a source only 2 dB over the background
+        page.wait_for_timeout(1500)
+        b = page.evaluate("__esv.background")
+        chk.ok(not b["open"] and not page.evaluate("__esv.markerVisible"), "a source 2 dB over the background stays hidden", b["line"])
+        page.evaluate("__esv.demo.db = 10")
+        page.wait_for_function("__esv.background.open && __esv.markerVisible", timeout=5000)
+        page.wait_for_timeout(1200)
+        b = page.evaluate("__esv.background")
+        pk = page.evaluate("({az: __esv.peak.az, el: __esv.peak.el})")
+        px = page.evaluate(f"__esv.pixelAt([{ex_x + 0.03}, {ex_h + 0.03}, {z}])")
+        chk.ok(b["open"] and abs(b["overDb"] - 10) < 1.5 and near(pk["az"], 20, 0.4) and near(pk["el"], 10, 0.4)
+               and px[0] > 180 and px[1] < 110,
+               "a source 10 dB over shows again, in the same place, and reads 10 dB", f"{b['line']} at {pk['az']:.2f}, {pk['el']:.2f}")
         chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
         page.close()
 
@@ -344,13 +380,39 @@ def main():
         errors = []
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
-        page.goto(base + "/index.html?demo=20,10")
+        page.goto(base + "/index.html?demo=20,10&bg=3")
         page.wait_for_function("!document.getElementById('startLive').disabled", timeout=15000)
         chk.ok(page.is_visible("#startLive"), "Start live map button is offered")
         page.click("#startLive")
         page.wait_for_function("window.__esv.state === 'micTop'", timeout=15000)
         touch2 = register_with_controller(page)
-        chk.ok(page.evaluate("__esv.state") == "live", "registration done, live map showing", page.evaluate("__esv.state"))
+
+        def press(hold_ms=120):
+            page.evaluate("xrDevice.controllers.left.updateButtonValue('trigger', 1)")
+            page.wait_for_timeout(hold_ms)
+            page.evaluate("xrDevice.controllers.left.updateButtonValue('trigger', 0)")
+            page.wait_for_timeout(200)
+
+        # ---- the background step
+        txt = page.evaluate("__esv.panelText")
+        chk.ok(page.evaluate("__esv.state") == "bgReady" and "Background noise" in txt and "test sound off" in txt
+               and "3 second listen" in txt, "after the three points the panel asks for the background step", txt[:110])
+        chk.ok(not page.evaluate("__esv.markerVisible") and page.evaluate("__esv.peak") is None,
+               "no map is drawn before the background is taken")
+        page.screenshot(path=os.path.join(args.shots, "background-ready.png"))
+        press()
+        chk.ok(page.evaluate("__esv.state") == "bgListen", "one press starts the listen")
+        page.wait_for_timeout(1500)
+        page.screenshot(path=os.path.join(args.shots, "background-listening.png"))
+        mid = page.evaluate("__esv.background.maps")
+        chk.ok(page.evaluate("__esv.state") == "bgListen" and mid >= 4, "it is still listening half way, and counting maps", f"{mid} maps")
+        press()
+        chk.ok(page.evaluate("__esv.state") == "bgListen", "a press while listening does nothing")
+        page.wait_for_function("__esv.state === 'live'", timeout=8000)
+        b = page.evaluate("__esv.background")
+        chk.ok(b["set"] and page.evaluate("__esv.flash") == "Background set" and 12 <= b["maps"] <= 26,
+               "after 3 seconds the background is set and the panel says so", f"{b['maps']} maps")
+        chk.ok(page.evaluate("__esv.state") == "live", "live map showing", page.evaluate("__esv.state"))
         page.wait_for_function("__esv.peak", timeout=5000)
         page.wait_for_timeout(900)
         pk = page.evaluate("({x: __esv.peak.x, h: __esv.peak.h})")
@@ -366,9 +428,35 @@ def main():
                f"{lc[1]['d'] * 100:.1f} cm, {lc[1]['deg']:.1f} deg" if len(lc) == 2 else "no check")
         text = page.evaluate("__esv.resultsText()")
         chk.ok("live map" in text and "Hotspot checks (2)" in text, "results text lists the hotspot checks")
+        chk.ok("Background limit: set from a 3 s listen" in text and "dB above the background" in text,
+               "results text records the background limit and the level over it")
         page.screenshot(path=os.path.join(args.shots, "live-emulator.png"))
-        touch2((0.3, 1.2, -0.5), hold_ms=2300)
-        chk.ok(page.evaluate("__esv.state") == "micTop", "holding for 2.3 s starts registration again")
+
+        # ---- what holding a press does in the live map
+        chk.ok(page.evaluate("[__esv.holdText(500), __esv.holdText(2500), __esv.holdText(4500)]")
+               == ["", "listen to the background again", "take the three points again"],
+               "holding: under 2 s nothing, 2 s the background again, 4 s the three points again")
+        press(2300)
+        txt = page.evaluate("__esv.panelText")
+        chk.ok(page.evaluate("__esv.state") == "bgReady" and "Background noise, again" in txt and "keep the background you have" in txt,
+               "holding for 2.3 s goes back to the background step", txt[:60])
+        press(2300)
+        b = page.evaluate("__esv.background")
+        chk.ok(page.evaluate("__esv.state") == "live" and b["set"], "holding for 2.3 s there keeps the background and carries on")
+        press(4300)
+        chk.ok(page.evaluate("__esv.state") == "micTop" and not page.evaluate("__esv.background.set"),
+               "holding for 4.3 s starts the three points again, and forgets the background")
+
+        # ---- carrying on without a background
+        touch2((0.0, 1.55, 0.0)); touch2((0.0, 1.5, -1.5)); touch2((1.1, 1.0, -1.5))
+        chk.ok(page.evaluate("__esv.state") == "bgReady", "registered again: the background step is offered again")
+        press(2300)
+        page.wait_for_function("__esv.peak", timeout=5000)
+        b = page.evaluate("__esv.background")
+        chk.ok(page.evaluate("__esv.state") == "live" and not b["set"] and b["skipped"] and "No background limit" in b["line"],
+               "holding for 2.3 s in the background step carries on without one, and the panel says so", b["line"])
+        touch2((0.3, 1.2, -0.5), hold_ms=4300)
+        chk.ok(page.evaluate("__esv.state") == "micTop", "holding for 4.3 s starts registration again")
         page.evaluate("xrDevice.activeSession.end()")
         page.wait_for_function("window.__esv.state === 'idle'", timeout=8000)
         chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
@@ -381,14 +469,15 @@ def main():
                                        page_dir=QUEST, cert_dir=cert_dir, quiet=True).start()
             sending = threading.Event()
             stop_sender = threading.Event()
-            direction = {"az": -25.0, "el": 0.0}
+            direction = {"az": -25.0, "el": 0.0, "db": 20.0, "old": False}
 
             def sender():
                 demo = helper_program.DemoMap()
                 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 while not stop_sender.wait(0.14):
                     if sending.is_set():
-                        u.sendto(demo.packet(0.0, (direction["az"], direction["el"])), ("127.0.0.1", hp.udp_port))
+                        u.sendto(demo.packet(0.0, (direction["az"], direction["el"]), source_db=direction["db"],
+                                             old_header=direction["old"]), ("127.0.0.1", hp.udp_port))
                 u.close()
             threading.Thread(target=sender, daemon=True).start()
 
@@ -399,14 +488,15 @@ def main():
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.goto(f"http://127.0.0.1:{hp.http_port}/")
             chk.ok(page.url == f"https://127.0.0.1:{hp.https_port}/", "the short http address forwards to the https page", page.url)
+            page.goto(f"https://127.0.0.1:{hp.https_port}/?bg=3")        # a 3 second listen, to keep the test short
             page.wait_for_function("window.__esv && __esv.helperPresent", timeout=15000)
             chk.ok(True, "the page knows it is served by the helper")
             page.wait_for_function("__esv.stream.connected", timeout=10000)
             page.wait_for_timeout(1800)
             st = page.evaluate("__esv.stream")
             shown = page.inner_text("#liveStatus")
-            chk.ok(st["connected"] and not st["fresh"] and "No map arriving" in shown,
-                   "with the plug-in silent, the page says no map is arriving", shown)
+            chk.ok(st["connected"] and not st["fresh"] and "getting none from the plug-in" in shown,
+                   "with the plug-in silent, the page says the helper is getting no map from the plug-in", shown)
             sending.set()
             page.wait_for_function("__esv.stream.frames > 12", timeout=15000)
             st = page.evaluate("__esv.stream")
@@ -418,10 +508,25 @@ def main():
                    "not measured" if st["delayMs"] is None else f"{st['delayMs']:.0f} ms")
             page.click("#startLive")
             page.wait_for_function("window.__esv.state === 'micTop'", timeout=15000)
+            direction["db"] = None                                   # test sound off for the background step
             touch3 = register_with_controller(page)
-            chk.ok(page.evaluate("__esv.state") == "live", "registration done, live map showing")
+            chk.ok(page.evaluate("__esv.state") == "bgReady", "registration done, background step offered")
+            page.wait_for_timeout(600)
+            page.evaluate("xrDevice.controllers.left.updateButtonValue('trigger', 1)")
+            page.wait_for_timeout(120)
+            page.evaluate("xrDevice.controllers.left.updateButtonValue('trigger', 0)")
+            page.wait_for_function("__esv.state === 'live'", timeout=10000)
+            b = page.evaluate("__esv.background")
+            chk.ok(b["set"] and b["mode"] == 1 and b["maps"] >= 10, "background set from the plug-in's maps (PWD)", f"{b['maps']} maps")
+            page.wait_for_timeout(1500)
+            b = page.evaluate("__esv.background")
+            chk.ok(not b["open"] and not page.evaluate("__esv.markerVisible"),
+                   "test sound still off: nothing above the background, nothing drawn", b["line"])
+            direction["db"] = 20.0                                   # test sound on
             page.wait_for_function("__esv.peak", timeout=5000)
             page.wait_for_timeout(1000)
+            b = page.evaluate("__esv.background")
+            chk.ok(b["open"] and abs(b["overDb"] - 20) < 1.5, "test sound on: read as 20 dB above the background", b["line"])
             pk = page.evaluate("({az: __esv.peak.az, el: __esv.peak.el, x: __esv.peak.x, h: __esv.peak.h})")
             chk.ok(near(pk["az"], -25, 0.4) and near(pk["el"], 0, 0.4), "hotspot from the helper's map: 25 deg right, level",
                    f"{pk['az']:.2f}, {pk['el']:.2f}")
@@ -442,6 +547,43 @@ def main():
             page.wait_for_function("__esv.stream.fresh && __esv.markerVisible", timeout=8000)
             chk.ok(True, "and carries on when they start again")
             chk.ok(not errors, "no page errors while the helper is running", "; ".join(errors)[:300])
+
+            # ---- a connection that has died without the browser noticing (headset asleep, Wi-Fi blip)
+            before = page.evaluate("__esv.stream.reconnects")
+            page.evaluate("__esv.testStall()")                        # the page hears nothing more on this connection
+            page.wait_for_timeout(2500)
+            chk.ok(not page.evaluate("__esv.stream.fresh"), "connection gone quiet: the map stops, as on the headset")
+            try:
+                page.wait_for_function(f"__esv.stream.reconnects > {before} && __esv.stream.connected && __esv.stream.fresh", timeout=15000)
+                back = True
+            except Exception:
+                back = False
+            chk.ok(back, "the page notices within a few seconds, connects again by itself, and the map is back",
+                   f"reconnected {page.evaluate('__esv.stream.reconnects') - before} time(s)")
+            page.wait_for_function("__esv.peak && __esv.markerVisible", timeout=8000)
+            chk.ok(page.evaluate("__esv.background.set"), "and the background that was set is still in use")
+
+            # ------------------------------------ 6. maps as plug-in 0.2.0 sent them: no levels
+            print("Maps from plug-in 0.2.0 (no levels)")
+            direction["old"] = True
+            page.wait_for_timeout(600)
+            page.evaluate("xrDevice.controllers.left.updateButtonValue('trigger', 1)")
+            page.wait_for_timeout(4300)
+            page.evaluate("xrDevice.controllers.left.updateButtonValue('trigger', 0)")
+            page.wait_for_function("__esv.state === 'micTop'", timeout=5000)
+            register_with_controller(page)
+            page.wait_for_function("__esv.peak", timeout=5000)
+            b = page.evaluate("__esv.background")
+            chk.ok(page.evaluate("__esv.state") == "live" and not b["set"] and b["why"] == "no-levels" and "0.3.0" in b["line"],
+                   "no background step is offered, the map shows as before, and the panel says which plug-in is needed", b["line"])
+            pk = page.evaluate("({az: __esv.peak.az, el: __esv.peak.el})")
+            chk.ok(near(pk["az"], 15, 0.5) and near(pk["el"], -10, 0.5), "the hotspot is still in the right place",
+                   f"{pk['az']:.2f}, {pk['el']:.2f}")
+            chk.ok(page.evaluate("__esv.holdText(2500)") == "take the three points again",
+                   "with no levels, holding for 2 s takes the three points again, as in 0.2")
+            direction["old"] = False
+            chk.ok(not errors, "no page errors with the old maps", "; ".join(errors)[:300])
+
             hp.stop()                                                # helper closed
             page.wait_for_function("!__esv.stream.connected", timeout=10000)
             page.wait_for_timeout(1500)

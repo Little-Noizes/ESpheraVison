@@ -33,6 +33,8 @@ import ipaddress
 import json
 import math
 import os
+import queue
+import random
 import re
 import select
 import socket
@@ -43,10 +45,11 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "0.2.0"
+VERSION = "0.3.1"
 
 PLUGIN_MAGIC = b"ESVM"          # packet from the plug-in, see stream/esv_stream.h
-PLUGIN_HEADER_BYTES = 32
+PLUGIN_HEADER_BYTES = 32            # the shortest header there is (plug-in 0.2.0, no scale)
+PLUGIN_HEADER_BYTES_SCALE = 48      # plug-in 0.3.0 and later: with the scale of the map
 HELPER_MAGIC = b"ESVH"          # what this program puts in front before passing it on
 HELPER_HEADER_BYTES = 24
 DEFAULT_UDP_PORT = 28500
@@ -71,8 +74,73 @@ def now_ms():
     return time.time() * 1000.0
 
 
+# What the helper tells the person at the computer goes through a queue and is printed by one
+# thread of its own. The threads that pass the map on never wait for the window.
+# Why: on Windows, a click inside a console window starts "select" mode, and Windows then holds
+# up whatever the program prints until Enter or Esc is pressed. Version 0.3.0 printed straight
+# from the thread that takes the plug-in's maps, so one click in the window could stop the map
+# reaching the headset while everything looked alive (reported 26 Dec 2026: "No map arriving"
+# in the headset with the plug-in running).
+_log_queue = queue.Queue(maxsize=500)
+_log_thread = None
+_log_lock = threading.Lock()
+
+
+def _log_printer():
+    while True:
+        line = _log_queue.get()
+        try:
+            print(line, flush=True)
+        except (OSError, ValueError):
+            pass                              # no window to print to: nothing to be done about it
+
+
 def log(text):
-    print(time.strftime("%H:%M:%S") + "  " + text, flush=True)
+    """Queues one line for the window. Never waits: if the window is held up and the queue is full, the oldest line is dropped."""
+    global _log_thread
+    if _log_thread is None:
+        with _log_lock:
+            if _log_thread is None:
+                _log_thread = threading.Thread(target=_log_printer, name="esv-log", daemon=True)
+                _log_thread.start()
+    line = time.strftime("%H:%M:%S") + "  " + text
+    while True:
+        try:
+            _log_queue.put_nowait(line)
+            return
+        except queue.Full:
+            try:
+                _log_queue.get_nowait()
+            except queue.Empty:
+                pass
+
+
+def log_flush(timeout=2.0):
+    """Waits, for a short time only, until what has been queued is printed. For the tests and for the end of the program."""
+    end = time.monotonic() + timeout
+    while not _log_queue.empty() and time.monotonic() < end:
+        time.sleep(0.01)
+
+
+def console_no_pause():
+    """
+    Windows: switches off the console's "QuickEdit" mode for this window, so a click inside it no
+    longer pauses the program. Returns True if it was switched off. Text can still be selected
+    from the window's menu (Edit > Mark). Does nothing on other systems, or when there is no console.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-10)                  # the window's input
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        wanted = (mode.value & ~0x0040) | 0x0080             # QuickEdit off; 0x0080 makes the change take effect
+        return bool(kernel32.SetConsoleMode(handle, wanted))
+    except Exception:
+        return False
 
 
 # --------------------------------------------------------------------------- packets
@@ -92,12 +160,25 @@ def parse_plugin_packet(data):
         return None
     if not (math.isfinite(hfov) and math.isfinite(vfov) and 0 < hfov <= 360 and 0 < vfov <= 180):
         return None
+    # The scale (plug-in 0.3.0 and later): the map values that byte 0 and byte 255 stand for.
+    # The helper passes the packet on unchanged. It reads the scale only to be able to say
+    # whether the plug-in sends one.
+    scale = None
+    if header_bytes >= PLUGIN_HEADER_BYTES_SCALE:
+        lo, hi, flags = struct.unpack_from("<ffI", data, 32)
+        if flags & 1 and math.isfinite(lo) and math.isfinite(hi) and hi >= lo:
+            scale = (lo, hi)
     return {"frame": frame, "width": width, "height": height, "hfov": hfov, "vfov": vfov,
-            "mode": mode, "source": source, "header": header_bytes}
+            "mode": mode, "source": source, "header": header_bytes, "scale": scale}
 
 
-def build_plugin_packet(values, width, height, hfov=360.0, vfov=180.0, mode=1, frame=1, source=1):
-    """The same packet the plug-in builds (stream/esv_stream.c). values: bytes, or numbers 0..1."""
+def build_plugin_packet(values, width, height, hfov=360.0, vfov=180.0, mode=1, frame=1, source=1,
+                        scale=None, old_header=False):
+    """
+    The same packet the plug-in builds (stream/esv_stream.c). values: bytes, or numbers 0..1.
+    scale: (lowest, highest) map value behind the 0..1 map, or None if not known.
+    old_header: build the 32-byte header that plug-in 0.2.0 sent (no scale).
+    """
     if isinstance(values, (bytes, bytearray)):
         payload = bytes(values)
     else:
@@ -111,9 +192,20 @@ def build_plugin_packet(values, width, height, hfov=360.0, vfov=180.0, mode=1, f
         payload = bytes(out)
     if len(payload) != width * height:
         raise ValueError("map size does not match width x height")
-    head = PLUGIN_MAGIC + struct.pack("<HHIHHffBBHI", 1, PLUGIN_HEADER_BYTES, frame & 0xFFFFFFFF, width, height,
+    head = PLUGIN_MAGIC + struct.pack("<HHIHHffBBHI", 1, PLUGIN_HEADER_BYTES if old_header else PLUGIN_HEADER_BYTES_SCALE,
+                                      frame & 0xFFFFFFFF, width, height,
                                       hfov, vfov, 1, mode & 0xFF, source & 0xFFFF, len(payload))
+    if not old_header:
+        ok = scale is not None and math.isfinite(scale[0]) and math.isfinite(scale[1]) and scale[1] >= scale[0]
+        head += struct.pack("<ffII", scale[0] if ok else 0.0, scale[1] if ok else 0.0, 1 if ok else 0, 0)
     return head + payload
+
+
+def encode_levels(levels):
+    """What the plug-in does to its map before sending: stretch it to 0..1. Returns (bytes, (lowest, highest))."""
+    lo, hi = min(levels), max(levels)
+    k = 255.0 / (hi - lo + 1e-11)
+    return bytes(int((v - lo) * k + 0.5) for v in levels), (lo, hi)
 
 
 def wrap_for_page(packet, received_ms, count):
@@ -124,9 +216,14 @@ def wrap_for_page(packet, received_ms, count):
 # --------------------------------------------------------------------------- demo map
 
 class DemoMap:
-    """A made-up map with one hotspot that sweeps slowly left and right. For trying the page with no plug-in."""
+    """
+    A made-up map, for trying the page with no plug-in and for the tests: an even background that
+    wanders a little from map to map, plus one source. Same model as demoLevels in quest/stream.js.
+    Sent with a scale, the way plug-in 0.3.0 does.
+    """
+    BACKGROUND = 1e-4            # arbitrary units, like the plug-in's
 
-    def __init__(self, width=200, height=100):
+    def __init__(self, width=200, height=100, seed=1):
         self.width, self.height = width, height
         self.dirs = []
         for row in range(height):
@@ -135,23 +232,36 @@ class DemoMap:
                 az = math.radians(-180.0 + col * 360.0 / width)
                 self.dirs.append((math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)))
         self.frame = 0
+        self.random = random.Random(seed)
 
     @staticmethod
     def direction_at(t):
         """Hotspot direction in degrees at time t (seconds): az swings +/-25 deg over 16 s, el 5 deg up."""
         return 25.0 * math.sin(2.0 * math.pi * t / 16.0), 5.0
 
-    def packet(self, t, az_el=None):
-        az, el = az_el if az_el is not None else self.direction_at(t)
+    def levels(self, az, el, source_db=20.0, wander=True):
+        """source_db: decibels above the background in the source's own direction. None = no source."""
         a, e = math.radians(az), math.radians(el)
         sx, sy, sz = math.cos(e) * math.cos(a), math.cos(e) * math.sin(a), math.sin(e)
-        out = bytearray(self.width * self.height)
+        src = 0.0 if source_db is None else self.BACKGROUND * (10.0 ** (source_db / 10.0) - 1.0)
+        wx, wy, wz = [(2.0 * self.random.random() - 1.0) * 0.25 for _ in range(3)] if wander else (0.0, 0.0, 0.0)
+        bg = self.BACKGROUND
+        out = [0.0] * len(self.dirs)
         for i, (x, y, z) in enumerate(self.dirs):
-            d = x * sx + y * sy + z * sz
-            if d > 0.0:
-                out[i] = int(255.0 * d ** 12 + 0.5)       # a lobe about 39 deg wide at half height
+            v = bg * (1.0 + wx * x + wy * y + wz * z)
+            if src > 0.0:
+                d = x * sx + y * sy + z * sz
+                if d > 0.0:
+                    v += src * d ** 12                      # a lobe about 39 deg wide at half height
+            out[i] = v
+        return out
+
+    def packet(self, t, az_el=None, source_db=20.0, wander=True, old_header=False, mode=1):
+        az, el = az_el if az_el is not None else self.direction_at(t)
+        cells, scale = encode_levels(self.levels(az, el, source_db, wander))
         self.frame += 1
-        return build_plugin_packet(out, self.width, self.height, frame=self.frame, source=0xDE30)
+        return build_plugin_packet(cells, self.width, self.height, frame=self.frame, source=0xDE30, mode=mode,
+                                   scale=scale, old_header=old_header)
 
 
 # --------------------------------------------------------------------------- the hub
@@ -167,6 +277,7 @@ class Hub:
         self.count = 0
         self.rate_times = []
         self.sources = {}
+        self.levels = False              # the newest map came with a scale (plug-in 0.3.0 and later)
         self.clients = 0
         self.demo = False
 
@@ -177,6 +288,7 @@ class Hub:
             self.seq += 1
             self.last_ms = t
             self.demo = demo
+            self.levels = info.get("scale") is not None
             self.message = wrap_for_page(packet, t, self.count)
             self.rate_times.append(t)
             while self.rate_times and t - self.rate_times[0] > 2000.0:
@@ -205,7 +317,7 @@ class Hub:
                     "mapsReceived": self.count, "mapsPerSecond": round(rate, 2) if alive else 0.0,
                     "lastMapAgeMs": None if age is None else round(age), "pluginAlive": alive,
                     "sources": len([1 for v in self.sources.values() if t - v <= 2000.0]),
-                    "demo": bool(self.demo and alive), "pages": self.clients}
+                    "demo": bool(self.demo and alive), "levels": bool(self.levels and alive), "pages": self.clients}
 
 
 # --------------------------------------------------------------------------- WebSocket (RFC 6455, the small part needed)
@@ -689,7 +801,9 @@ class Helper:
             t = time.monotonic()
             if alive != was_alive and not self.quiet:
                 if alive:
-                    log("Plug-in: maps are arriving.")
+                    log("Plug-in: maps are arriving." if st["levels"] else
+                        "Plug-in: maps are arriving, but without levels. The background step in the headset "
+                        "needs ESpheraVision 0.3.0 or later.")
                 elif st["mapsReceived"]:
                     log("Plug-in: no map for 1.5 s. Is the ESpheraVision window open, and is sound reaching the track?")
                 was_alive = alive
@@ -720,7 +834,8 @@ class Helper:
             L += ["This computer does not seem to be on a network. Join the same Wi-Fi as the headset, then start again.", ""]
         addr = self.addresses[0] if self.addresses else "127.0.0.1"
         L += ["1. Reaper: ESpheraVision window open on the ZM-1 track, map moving."
-              if not self.demo else "1. Demo mode: a made-up hotspot sweeps left and right. No plug-in needed.",
+              if not self.demo else "1. Demo mode: a made-up source sweeps left and right and never stops. No plug-in needed.\n"
+                                    "   In the headset, skip the background step (hold a pinch for 2 seconds).",
               "2. Headset and this computer on the same Wi-Fi.",
               "3. In the Quest browser, type this address:", ""]
         if self.http_port:
@@ -849,6 +964,7 @@ def main(argv=None):
     if args.selftest:
         return selftest()
 
+    console_no_pause()
     helper = Helper(udp_port=args.udp_port, https_port=args.https_port,
                     http_port=(None if args.http_port < 0 else args.http_port),
                     bind=args.bind, page_dir=args.page_dir, cert_dir=args.cert_dir,

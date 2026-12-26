@@ -1,4 +1,5 @@
-ESpheraVision: live map in the Meta Quest 3 (roadmap Phase 6a, Step 2)
+ESpheraVision: live map in the Meta Quest 3
+(roadmap Phase 6a Step 2, with the background limit of Phase 2a)
 ======================================================================
 
 What this gives: the sound map from the plug-in, drawn on the real wall in the
@@ -8,23 +9,37 @@ ZYLIA ZM-1, Meta Quest 3, all on the same Wi-Fi.
 How it works: the ESpheraVision window in Reaper sends its finished map to
 the helper program on the same computer (about 7 maps a second). The helper
 serves a web page to the headset's browser and passes each map on. Only the
-map leaves the computer (20,000 numbers, 0 to 255). No audio.
+map leaves the computer (20,000 numbers, 0 to 255, and two numbers that give
+their scale). No audio.
+
+Background limit: after the set-up the page listens to the room for 10
+seconds with the test sound off. From then on it draws only sound that is
+louder than that background. A quiet room shows nothing.
 
 Before the first use
 --------------------
 1. Install the plug-in from this download (INSTALL.txt). It must be version
-   0.2.0 or later: click About in the plug-in window. The About box also says
-   "Quest map stream: on" and counts the maps sent.
+   0.3.0 or later for the background limit: click About in the plug-in
+   window. The About box also says "Quest map stream: on" and counts the
+   maps sent. (Version 0.2.0 still shows the map, but with no background
+   limit, and the panel in the headset says so.)
 
-2. Copy the whole "QuestHelper" folder somewhere handy, for example the
-   Desktop. Nothing is installed.
+2. Copy the whole "QuestHelper" folder from THIS download somewhere handy,
+   for example the Desktop, in place of any older copy. Nothing is
+   installed. The page the headset shows lives in that folder, so an old
+   folder shows the old page.
 
 Each session
 ------------
 1. Reaper: ZM-1 track armed, input monitoring on, ZYLIA Ambisonics Plugin,
    then ESpheraVision. Leave the ESpheraVision window OPEN: the map is only
    sent while the window is open. Max Order 3rd, Mic preset Zylia, Map Mode
-   PWD to start with. The map should be moving.
+   PWD. The map should be moving. Test sound OFF for now.
+   (Why PWD: its map is a sound level, so "above the background" means
+   louder than the background, and the panel can give a figure in decibels.
+   MVDR is the same. The plug-in starts in MUSIC unless the project saved
+   another mode. MUSIC also works with the background limit, but its map
+   says where a source is, not how loud, so no figure is shown.)
 
 2. Double-click QuestHelper\ESpheraVisionQuestHelper.exe. A black window
    opens and shows an address made of numbers, for example:
@@ -62,18 +77,36 @@ Each session
    (Controllers also work: front of the right controller on the point, left
    trigger to confirm. Left-handed: add ?probe=left to the address.)
 
-6. The map appears on the wall. White cross = hotspot. The ring round it is
-   the pass mark (5 degrees). The small globe on the mic shows the whole map,
-   in case the loudest direction is not on this wall.
+6. Background noise. The panel now says "Background noise".
+     a. Test sound off. Leave the room as it normally is (fans, air
+        conditioning and so on stay as they are).
+     b. One quick pinch, either hand. The panel counts down from 10.
+     c. Stay quiet and still until the panel says "Background set".
+   To carry on without this step, hold a pinch for 2 seconds. The map then
+   shows as it did in version 0.2: its loudest spot is always drawn.
 
-   You can walk around. Only the mic has to stay where it is. If the mic is
-   moved, hold a pinch for 2 seconds and take the three points again.
+7. Turn the test sound on. Only sound louder than the background is drawn:
+   colours on the wall, a white cross on the hotspot, and a line on the panel
+   such as "Loudest spot: 12 dB above the background". With the sound off
+   again the wall goes clear and the panel says "Nothing above the
+   background just now". The ring round the cross is the pass mark (5
+   degrees). The small globe on the mic shows the whole map, in case the
+   source is not on this wall.
 
-7. To check a position: right index finger on the loudspeaker, keep it
+   You can walk around. Only the mic has to stay where it is.
+
+8. To check a position: right index finger on the loudspeaker, keep it
    there, one quick pinch with the left hand. The panel reads how far the
    hotspot is from that point, in cm and degrees.
 
-8. To finish: palm-up pinch (or the controller's menu button) to leave
+9. Holding a pinch (the panel says what letting go will do):
+     2 seconds: listen to the background again. Do this if the room
+                changes, or after changing ANYTHING in the plug-in window
+                (map mode, EQ, order, averaging) or the mic gain. The old
+                background no longer fits after such a change.
+     4 seconds: take the three points again. Do this if the mic is moved.
+
+10. To finish: palm-up pinch (or the controller's menu button) to leave
    see-through. The results are listed on the page, with a Copy button.
    Close the helper window on the computer.
 
@@ -96,7 +129,33 @@ If something is wrong
   Windows Security > Firewall > Allow an app), or office or guest Wi-Fi that
   stops devices seeing each other. A phone hotspot is a good fallback.
 - Page loads but Start live map is grey: the line under the buttons says why.
+- Headset says "No map", but the plug-in window in Reaper shows a map:
+  1. Look at the helper window. If its title starts with "Select", it is
+     paused: a click inside a Windows console window does that. Click on it
+     and press Esc. (Helper 0.3.0 and earlier stopped passing the map on
+     while paused. From 0.3.1 a click no longer pauses it, and the map
+     keeps flowing whatever the window does.)
+  2. The headset has been asleep or off the Wi-Fi for a moment. Page 0.3.0
+     and earlier: leave see-through and reload the page. From 0.3.1 the
+     page notices within a few seconds and connects again by itself.
+  3. In the ESpheraVision window click About. It should say "Quest map
+     stream: on" and count the maps sent.
+  From 0.3.1 the panel says which link is broken: "the helper on the
+  computer is getting none from the plug-in" (look at Reaper), or "the
+  computer has the map, but it is not reaching the headset" (network).
 - "Two plug-in windows are sending": close one ESpheraVision window.
+- Panel says "No background limit: this plug-in build sends no levels": the
+  plug-in is older than 0.3.0. Install the one from this download.
+- Nothing shows after the background step, even with the test sound on: the
+  test sound was probably on during the listen, or it is less than 3 dB
+  above the background at the mic. Turn it off, hold a pinch for 2 seconds,
+  and listen again. Then turn it on.
+- Spots still flicker in a quiet room: the room is not steady (people,
+  traffic, a door). Listen again for longer (?bg=20) or raise the limit
+  (?gate=6). Raising "Map Avg" in the plug-in window also steadies it, then
+  listen again.
+- The panel is too low or too high in view: add ?pup=10 (lower) or ?pup=22
+  (higher) to the address. ?pdist=0.9 moves it further away.
 - Reaper crashes when SPARTA PowerMap and ESpheraVision are on the same
   track: known issue. In the FX browser right-click ESpheraVision > Run as >
   Separate process (INSTALL.txt).
@@ -105,8 +164,20 @@ If something is wrong
 
 Limits of this step
 -------------------
-- The map is the plug-in's 0 to 1 picture, so there is always a brightest
-  spot, even in a quiet room. The background gate (Phase 2) fixes that.
+- The background limit is worked out in the headset page, from the map the
+  plug-in sends. The plug-in's own window in Reaper is unchanged: it still
+  shows its 0 to 1 picture with a brightest spot at all times.
+- Levels are relative. "12 dB above the background" is a true difference in
+  PWD and MVDR. Nothing is calibrated to dB SPL yet (roadmap Phase 2).
+- The limit is: for each direction, the loudest that direction got during
+  the 10 seconds, plus 3 dB. A sound that happens during the listen raises
+  the limit in its direction. A source less than about 3 dB above the
+  background stays hidden. Add ?gate=6 to the address for a stricter limit,
+  ?gate=1 for a looser one, ?bg=20 for a longer listen.
+- The page averages the levels over a quarter of a second before comparing
+  them, which adds that much lag. ?smooth=0 turns it off.
+- Tried so far on made-up sound fields only (even background, one source).
+  A real room is the next test.
 - One flat vertical wall. Floor, ceiling and other walls come later (6b).
 - The plug-in window must stay open.
 - Registration is redone each time see-through mode starts.
