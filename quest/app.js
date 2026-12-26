@@ -47,7 +47,7 @@ import * as THREE from './vendor/three/three.module.min.js';
 import { register, testSpots, checkPoint, stablePoint, direction, hitWall, wallCoords, projectToWall, azEl, landsOnWall, panelTarget, angleSeen, panelStep } from './geometry.js';
 import { parseMessage, findPeak, angleBetween, demoCells, ClockSync, median, MAP_MODES } from './stream.js';
 
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const BUILD = '26 Dec 2026';
 
 const query = new URLSearchParams(location.search);
@@ -111,6 +111,8 @@ const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpC = new THREE.V
 let probeDot, markers, wallGroup, panel, panelCanvas, panelTex;
 let panelPlaced = false, panelFollowing = false, panelHeading = null;
 let lastFrameT = 0;
+let frameMs = 14;              // time between frames, averaged (14 ms = 72 a second)
+let lastStill = null;          // { t, p }: where and when the dot was last seen held still
 
 /* the map stream */
 const stream = {
@@ -228,6 +230,11 @@ function probePosition(out) {
   return null;
 }
 
+// How long the dot must have stayed put to count as still: 150 ms, or three frames if the
+// headset is drawing slowly. With too few frames inside the time, stillness could never be seen
+// and every press would be refused as "moving".
+const stillWindow = () => Math.min(450, Math.max(150, 3 * frameMs));
+
 function trackProbe(now) {
   const kind = probePosition(tmpA);
   if (kind) {
@@ -241,8 +248,13 @@ function trackProbe(now) {
   const k = kind || 'none';
   if (k !== probeKind) { probeKind = k; panelDirty = true; }
   // Green = held still just now, so a press takes a good point. Same rule as the press itself.
-  const sp = kind ? stablePoint(probeBuf, now, { skip: 0, maxAge: 400 }) : null;
-  const ready = !!(sp && sp.still && sp.age <= 60);
+  // Once green it stays green until the dot has moved 6 mm from where it settled, so one slow
+  // frame (which leaves too few positions to judge by) does not flick it back to blue.
+  const sp = kind ? stablePoint(probeBuf, now, { skip: 0, maxAge: 400 + stillWindow(), window: stillWindow() }) : null;
+  if (sp && sp.still && sp.age <= Math.max(60, 1.5 * frameMs)) lastStill = { t: now, p: sp.p };
+  const ready = !!(kind && lastStill && now - lastStill.t <= 400
+    && Math.hypot(tmpA.x - lastStill.p[0], tmpA.y - lastStill.p[1], tmpA.z - lastStill.p[2]) <= 0.006);
+  if (!ready && lastStill && now - lastStill.t > 400) lastStill = null;
   if (ready !== probeReady) {
     probeReady = ready; panelDirty = true;
     for (const o of probeDot.children) o.material.color.setHex(ready ? DOT_READY : DOT_MOVING);
@@ -274,7 +286,7 @@ function showFlash(text, ok = true) {
 function onSelectStart(i) {
   if (press || state === 'idle') return;
   const now = performance.now();
-  press = { t0: now, i, snap: stablePoint(probeBuf, now) };
+  press = { t0: now, i, snap: stablePoint(probeBuf, now, { window: stillWindow() }) };
 }
 
 function onSelectEnd(i) {
@@ -982,6 +994,7 @@ function frame(time) {
   try {
     const now = performance.now();
     const dt = lastFrameT ? Math.min(0.1, (now - lastFrameT) / 1000) : 0.016;
+    if (lastFrameT) frameMs += 0.1 * (Math.min(500, now - lastFrameT) - frameMs);
     lastFrameT = now;
     if (renderer.xr.isPresenting) {
       trackProbe(now);
@@ -1184,7 +1197,7 @@ window.__esv = {
   get state() { return state; }, get mode() { return runMode; }, get reg() { return reg; }, get spots() { return spots; },
   get checks() { return checks; }, get liveChecks() { return liveChecks; },
   get probeKind() { return probeKind; }, get message() { return message; },
-  get probeReady() { return probeReady; }, get flash() { return flash ? flash.text : ''; },
+  get probeReady() { return probeReady; }, get frameMs() { return frameMs; }, get flash() { return flash ? flash.text : ''; },
   get panel() { return panelView(); }, panelImage() { drawPanel(performance.now()); return panelCanvas.toDataURL('image/png'); }, get panelText() { const t = stepText(); return [t.title, ...t.lines].join(' | '); },
   get peak() { return live.peak; }, get peakAll() { return live.peakAll; },
   get stream() { return streamInfo(); }, get helperPresent() { return helperPresent; },

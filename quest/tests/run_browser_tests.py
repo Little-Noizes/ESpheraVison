@@ -177,8 +177,13 @@ def main():
                and page.evaluate("__esv.flash") == "Not taken",
                "a press while the hand is moving is refused, and the panel says why", page.evaluate("__esv.message"))
         page.evaluate("xrDevice.controllers.right.position.set(0.0, 1.55, 0.0)")
-        page.wait_for_timeout(450)
-        chk.ok(page.evaluate("__esv.probeReady"), "held still, the dot turns green")
+        try:
+            page.wait_for_function("__esv.probeReady", timeout=3000)
+            green = True
+        except Exception:
+            green = False
+        chk.ok(green, "held still, the dot turns green", f"frames {page.evaluate('__esv.frameMs'):.0f} ms apart")
+        page.wait_for_timeout(300)
 
         touch((0.0, 1.55, 0.0))
         chk.ok(page.evaluate("__esv.state") == "wallAhead", "mic point taken")

@@ -150,6 +150,14 @@ What it changed in the page (version 0.2.1):
   warning, so a hand the headset cannot track steadily does not block the set-up.
 - The live panel says that the viewer can walk around and that only the mic must stay put.
 
+Version 0.2.2, same day: the automatic test of 0.2.1 failed once on GitHub's slower machine
+at "held still, the dot turns green". Cause: the held-still rule needs positions covering
+90 ms inside a 150 ms window. One slow frame, or frames about 80 ms or more than 150 ms
+apart, leave too few positions, so the dot could flick back to blue although the hand had
+not moved. Now the window is three frames long when frames are slow (150 ms otherwise),
+and once green the dot stays green until it has moved 6 mm. On the headset's normal 72
+frames a second nothing changes.
+
 The jumping picture is a separate matter: the map is scaled to its own loudest point each
 frame, so a quiet room still shows a brightest spot that wanders. That is fixed by the
 background step (roadmap Phase 2), not in this version.

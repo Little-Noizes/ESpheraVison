@@ -199,3 +199,22 @@ test('which map directions land on the drawn part of the wall', () => {
   const p = hitWall(reg, direction(reg, -30, 0));
   close(wallCoords(reg, p).x, 1.5 * Math.tan(Math.PI / 6), 1e-9, '30 deg right lands 0.866 m right of C');
 });
+
+test('held still is still seen when the headset draws slowly, if the window is three frames long', () => {
+  const steady = (stepMs) => { const out = []; for (let t = 0; t <= 1000; t += stepMs) out.push({ t, p: [0.2, 1.3, -0.5] }); return out; };
+  const last = (list) => list[list.length - 1].t;
+  // The usual rule wants samples covering at least 90 ms inside a 150 ms window. Frames 80 ms apart
+  // give two samples 80 ms apart, and frames 160 ms apart give one: neither can ever count as still.
+  for (const step of [80, 160]) {
+    const list = steady(step);
+    assert.equal(stablePoint(list, last(list), { skip: 0 }).still, false, `usual 150 ms window fails with frames ${step} ms apart`);
+    const wide = stablePoint(list, last(list), { skip: 0, window: Math.min(450, Math.max(150, 3 * step)) });
+    assert.equal(wide.still, true, `a window of three frames sees it at ${step} ms`);
+    assert.equal(wide.age, 0);
+    // and it still refuses a hand that is moving
+    const moving = list.map((s, k) => ({ t: s.t, p: [0.2 + 0.02 * k, 1.3, -0.5] }));
+    assert.equal(stablePoint(moving, last(list), { skip: 0, window: Math.min(450, Math.max(150, 3 * step)) }).still, false);
+  }
+  // at the headset's normal 72 frames a second the window stays 150 ms
+  assert.equal(Math.min(450, Math.max(150, 3 * 14)), 150);
+});
