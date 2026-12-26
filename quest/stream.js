@@ -5,8 +5,12 @@
  * (quest/tests/stream.test.mjs).
  *
  * One WebSocket message from the helper = the helper's 24-byte header, then the plug-in's
- * packet unchanged (32-byte header, then one byte per map cell). All numbers little-endian.
+ * packet unchanged (its header, then one byte per map cell). All numbers little-endian.
  * The plug-in's packet is described in audio_plugins/_ESpheraVision_/stream/esv_stream.h.
+ * Plug-in 0.3.0 and later send a 48-byte header that carries the scale of the map (the values
+ * that byte 0 and byte 255 stand for). Plug-in 0.2.0 sent 32 bytes and no scale.
+ *
+ * Background limit (roadmap Phase 2a): mapLevels, smoothLevels, Background, gateLevels below.
  *
  * Map layout (the same as the plug-in's display map):
  *   cell (row, col) is at index row * width + col
@@ -16,15 +20,22 @@
 
 export const DEG = Math.PI / 180;
 export const HELPER_HEADER_BYTES = 24;
-export const PLUGIN_HEADER_BYTES = 32;
+export const PLUGIN_HEADER_BYTES = 32;          // the shortest header there is (plug-in 0.2.0)
+export const PLUGIN_HEADER_BYTES_SCALE = 48;    // plug-in 0.3.0 and later: with the scale
+/** Map modes whose values are powers, so two of them compare in decibels. */
+export const LEVEL_MODES = new Set([1, 2]);
+/** Map modes that give a logarithm. The background limit is not used for these. */
+export const LOG_MODES = new Set([5, 7]);
 export const MAP_MODES = ['', 'PWD', 'MVDR', 'CroPaC LCMV', 'MUSIC', 'MUSIC (log)', 'Min-Norm', 'Min-Norm (log)'];
 
 const tag = (view, off) => String.fromCharCode(view.getUint8(off), view.getUint8(off + 1), view.getUint8(off + 2), view.getUint8(off + 3));
 
 /**
  * Reads the plug-in's packet starting at `offset` in an ArrayBuffer.
- * Returns { ok: true, frame, width, height, hfov, vfov, mode, source, cells } or { ok: false, reason }.
+ * Returns { ok: true, frame, width, height, hfov, vfov, mode, source, cells, scale } or { ok: false, reason }.
  * `cells` is a Uint8Array view on the same buffer, not a copy.
+ * `scale` is { min, max }, the map values that byte 0 and byte 255 stand for, or null if the
+ * plug-in did not give one.
  */
 export function parsePluginPacket(buffer, offset = 0) {
   const n = buffer.byteLength - offset;
@@ -41,11 +52,17 @@ export function parsePluginPacket(buffer, offset = 0) {
     return { ok: false, reason: 'map size does not add up' };
   }
   if (!(hfov > 0 && hfov <= 360 && vfov > 0 && vfov <= 180)) return { ok: false, reason: 'field of view out of range' };
+  let scale = null;
+  if (header >= PLUGIN_HEADER_BYTES_SCALE && (v.getUint32(40, true) & 1)) {
+    const min = v.getFloat32(32, true), max = v.getFloat32(36, true);
+    if (Number.isFinite(min) && Number.isFinite(max) && max >= min) scale = { min, max };
+  }
   return {
     ok: true,
     frame: v.getUint32(8, true), width, height, hfov, vfov,
     mode: v.getUint8(25), source: v.getUint16(26, true),
     cells: new Uint8Array(buffer, offset + header, payload),
+    scale,
   };
 }
 
@@ -63,10 +80,15 @@ export function parseMessage(buffer) {
   return p;
 }
 
-/** Builds a message the way the helper does. Used by the page's own demo map and by the tests. */
-export function buildMessage({ cells, width, height, hfov = 360, vfov = 180, mode = 1, frame = 1, source = 1, receivedMs = 0, count = 1 }) {
+/**
+ * Builds a message the way the helper does. Used by the tests.
+ * `scale` { min, max } gives the 48-byte plug-in header (0.3.0 and later). Without it the plug-in
+ * header is 48 bytes with the scale marked as not given, or 32 bytes with `oldHeader` (0.2.0).
+ */
+export function buildMessage({ cells, width, height, hfov = 360, vfov = 180, mode = 1, frame = 1, source = 1, receivedMs = 0, count = 1, scale = null, oldHeader = false }) {
   if (cells.length !== width * height) throw new Error('map size does not match width x height');
-  const buffer = new ArrayBuffer(HELPER_HEADER_BYTES + PLUGIN_HEADER_BYTES + cells.length);
+  const pluginHeader = oldHeader ? PLUGIN_HEADER_BYTES : PLUGIN_HEADER_BYTES_SCALE;
+  const buffer = new ArrayBuffer(HELPER_HEADER_BYTES + pluginHeader + cells.length);
   const v = new DataView(buffer);
   const put = (off, s) => { for (let i = 0; i < 4; i++) v.setUint8(off + i, s.charCodeAt(i)); };
   put(0, 'ESVH');
@@ -74,13 +96,17 @@ export function buildMessage({ cells, width, height, hfov = 360, vfov = 180, mod
   v.setFloat64(8, receivedMs, true); v.setUint32(16, count, true); v.setUint32(20, 0, true);
   const o = HELPER_HEADER_BYTES;
   put(o, 'ESVM');
-  v.setUint16(o + 4, 1, true); v.setUint16(o + 6, PLUGIN_HEADER_BYTES, true);
+  v.setUint16(o + 4, 1, true); v.setUint16(o + 6, pluginHeader, true);
   v.setUint32(o + 8, frame, true);
   v.setUint16(o + 12, width, true); v.setUint16(o + 14, height, true);
   v.setFloat32(o + 16, hfov, true); v.setFloat32(o + 20, vfov, true);
   v.setUint8(o + 24, 1); v.setUint8(o + 25, mode); v.setUint16(o + 26, source, true);
   v.setUint32(o + 28, cells.length, true);
-  new Uint8Array(buffer, o + PLUGIN_HEADER_BYTES).set(cells);
+  if (!oldHeader) {
+    v.setFloat32(o + 32, scale ? scale.min : 0, true); v.setFloat32(o + 36, scale ? scale.max : 0, true);
+    v.setUint32(o + 40, scale ? 1 : 0, true); v.setUint32(o + 44, 0, true);
+  }
+  new Uint8Array(buffer, o + pluginHeader).set(cells);
   return buffer;
 }
 
@@ -227,4 +253,163 @@ export function median(values) {
   if (!values.length) return null;
   const a = [...values].sort((x, y) => x - y), m = a.length >> 1;
   return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+}
+
+/* ------------------------------------------------- background limit (roadmap Phase 2a) */
+
+/**
+ * Turns a map's bytes back into the values the beamformer produced. Needs map.scale.
+ * For PWD and MVDR these are powers in the plug-in's own units (not calibrated).
+ * `out` is reused if it is the right size.
+ */
+export function mapLevels(map, out = null) {
+  const n = map.cells.length, lo = map.scale.min, k = (map.scale.max - map.scale.min) / 255;
+  const L = out && out.length === n ? out : new Float32Array(n);
+  const c = map.cells;
+  for (let i = 0; i < n; i++) L[i] = lo + c[i] * k;
+  return L;
+}
+
+/** The opposite of mapLevels: what the plug-in does to its map before sending it. */
+export function encodeLevels(levels) {
+  let min = Infinity, max = -Infinity;
+  for (let i = 0; i < levels.length; i++) { const v = levels[i]; if (v < min) min = v; if (v > max) max = v; }
+  const cells = new Uint8Array(levels.length), k = 255 / (max - min + 1e-11);
+  for (let i = 0; i < levels.length; i++) cells[i] = Math.round((levels[i] - min) * k);
+  return { cells, scale: { min: Math.fround(min), max: Math.fround(max) } };
+}
+
+/**
+ * Running average over time, cell by cell, of the level IN DECIBELS (the average is taken of the
+ * logarithm). Averaging decibels rather than powers matters when a loud sound stops: the picture
+ * falls back at the same rate whether the sound was 10 or 40 dB above the background, instead of
+ * leaving a ghost that lasts longer the louder the sound was.
+ *
+ * `keep` is { log, levels } from the previous call, or null to start afresh. It is updated in
+ * place and returned. keep.levels is what to use.
+ * alpha = 1 takes the new map as it is. alpha = 1 - exp(-dt / tau) gives a time constant tau.
+ */
+export function smoothLevels(keep, levels, alpha = 1) {
+  const n = levels.length, TINY = 1e-30;
+  if (!keep || keep.log.length !== n) { keep = { log: new Float32Array(n), levels: new Float32Array(n) }; alpha = 1; }
+  const lg = keep.log, out = keep.levels;
+  if (alpha >= 1) {
+    for (let i = 0; i < n; i++) { const v = levels[i]; out[i] = v; lg[i] = Math.log(v > TINY ? v : TINY); }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const v = levels[i];
+      lg[i] += alpha * (Math.log(v > TINY ? v : TINY) - lg[i]);
+      out[i] = Math.exp(lg[i]);
+    }
+  }
+  return keep;
+}
+
+/**
+ * The background, direction by direction: what the room sounds like with the test sound off.
+ *
+ *   add(levels)        once per map while listening
+ *   finish({gateDb})   works out, for every direction, the average background and the limit:
+ *                      the loudest the background got in that direction while listening,
+ *                      plus gateDb decibels
+ *
+ * After finish(): mean and limit are Float32Arrays, one number per map cell.
+ */
+export class Background {
+  constructor(cellCount) {
+    this.n = cellCount;
+    this.sum = new Float64Array(cellCount);
+    this.max = new Float32Array(cellCount).fill(-Infinity);
+    this.maps = 0;
+    this.ready = false;
+    this.mean = null; this.limit = null; this.gateDb = 0;
+  }
+  add(levels) {
+    if (this.ready || levels.length !== this.n) return false;
+    const s = this.sum, m = this.max;
+    for (let i = 0; i < this.n; i++) { const v = levels[i]; s[i] += v; if (v > m[i]) m[i] = v; }
+    this.maps++;
+    return true;
+  }
+  finish({ gateDb = 3, minMaps = 10 } = {}) {
+    if (this.maps < minMaps) return { ok: false, reason: `only ${this.maps} maps arrived while listening` };
+    const k = Math.pow(10, gateDb / 10);
+    this.mean = new Float32Array(this.n); this.limit = new Float32Array(this.n);
+    let lo = Infinity, hi = -Infinity, total = 0;
+    for (let i = 0; i < this.n; i++) {
+      const mean = this.sum[i] / this.maps;
+      this.mean[i] = mean; this.limit[i] = Math.max(this.max[i], 0) * k;
+      total += mean; if (mean < lo) lo = mean; if (mean > hi) hi = mean;
+    }
+    this.gateDb = gateDb; this.ready = true;
+    this.sum = null;
+    // spreadDb: how uneven the background is across directions (loudest over quietest average)
+    return { ok: true, maps: this.maps, average: total / this.n, spreadDb: lo > 0 ? 10 * Math.log10(hi / lo) : null };
+  }
+}
+
+/**
+ * What to draw once a background is set.
+ *
+ * A cell counts only if its level is above the limit for its direction. What is drawn there is
+ * the level MINUS the average background in that direction: for PWD that is the map of what has
+ * been added to the room since the background was taken, so a steady background source (a fan,
+ * say) drops out and a new, quieter source elsewhere still shows.
+ *
+ *   out      : Uint8Array, one byte per cell. 0 = at or under the limit, not drawn.
+ *              Otherwise 1..255 = the excess, as a fraction of the largest excess in this map.
+ *   minCells : fewer cells than this above the limit counts as nothing (a real source lifts
+ *              hundreds of cells; a few stray ones are noise)
+ *
+ * Returns { open, above, peak, over }: open = something is above the background; above = number
+ * of cells over the limit; peak = index of the cell with the largest excess; over = level at
+ * that cell divided by the average background there (10*log10 of it is decibels above the
+ * background, for PWD and MVDR).
+ */
+export function gateLevels(levels, bg, out, { minCells = 20 } = {}) {
+  const n = levels.length, mean = bg.mean, limit = bg.limit;
+  let peak = -1, peakX = 0, above = 0;
+  for (let i = 0; i < n; i++) {
+    const L = levels[i];
+    if (L > limit[i]) {
+      above++;
+      const x = L - mean[i];
+      if (x > peakX) { peakX = x; peak = i; }
+    }
+  }
+  if (peak < 0 || above < minCells) { out.fill(0); return { open: false, above, peak: -1, over: 0 }; }
+  const k = 255 / peakX;
+  for (let i = 0; i < n; i++) {
+    const L = levels[i];
+    out[i] = L > limit[i] ? Math.max(1, Math.min(255, Math.round((L - mean[i]) * k))) : 0;
+  }
+  return { open: true, above, peak, over: mean[peak] > 0 ? levels[peak] / mean[peak] : Infinity };
+}
+
+/**
+ * Made-up levels for the demo and the tests: an even background that wanders a little from map
+ * to map, plus one source. Arbitrary units, like the plug-in's.
+ *
+ *   sourceDb : how far the source is above the background in its own direction, in decibels.
+ *              null = no source.
+ *   wander   : three numbers -1..1, different for every map (random), or null for a still background
+ *   fan      : optional steady second source in the background, { az, el, db }
+ */
+export function demoLevels(width, height, azDeg, elDeg, { sourceDb = 20, background = 1e-4, wander = null, fan = null, power = 12 } = {}) {
+  const L = new Float32Array(width * height);
+  const s = unit(azDeg, elDeg), f = fan ? unit(fan.az, fan.el) : null;
+  const src = sourceDb === null ? 0 : background * (Math.pow(10, sourceDb / 10) - 1);
+  const fanP = fan ? background * (Math.pow(10, fan.db / 10) - 1) : 0;
+  const w = wander || [0, 0, 0];
+  for (let r = 0; r < height; r++) {
+    const el = -90 + r * 180 / height;
+    for (let c = 0; c < width; c++) {
+      const u = unit(-180 + c * 360 / width, el);
+      let v = background * (1 + 0.25 * (w[0] * u[0] + w[1] * u[1] + w[2] * u[2]));
+      if (src > 0) { const d = u[0] * s[0] + u[1] * s[1] + u[2] * s[2]; if (d > 0) v += src * Math.pow(d, power); }
+      if (fanP > 0) { const d = u[0] * f[0] + u[1] * f[1] + u[2] * f[2]; if (d > 0) v += fanP * Math.pow(d, power); }
+      L[r * width + c] = v;
+    }
+  }
+  return L;
 }

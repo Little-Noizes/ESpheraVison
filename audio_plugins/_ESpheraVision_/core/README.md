@@ -24,8 +24,20 @@ Identical to SAF except for the `#include` lines, which point at the renamed
 files. The function names are still `powermap_...`. The test
 `tests/check_core_unmodified.cmake` proves this on every build.
 
-From Phase 2 that test is removed and every change to these files is listed in
-the pull request.
+From the first phase that changes these four files, that test is removed and every
+change is listed in the pull request.
+
+## E-LAB's own file beside them (Phase 2a, version 0.3.0)
+
+`esv_map_scale.c` and `.h` are not from SAF. They read two numbers the core
+already keeps: the lowest and highest values it used when it turned the latest
+map into its 0 to 1 picture. With them a map cell can be turned back into the
+value the beamformer produced (`value = min + cell * (max - min)`), which for
+PWD and MVDR is a power. The Quest view uses that for its background limit.
+
+Nothing in the four copied files changes, so the test above still passes.
+`tests/test_map_scale.c` shows the numbers follow the sound level
+(twice the pressure reads +6.02 dB) and add up as powers do.
 
 The files still include SAF's `examples/include/_common.h` for the shared enums
 (`MIC_PRESETS`, `HFOV_OPTIONS` and so on).

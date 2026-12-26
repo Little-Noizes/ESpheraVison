@@ -1,7 +1,7 @@
 {
   "name": "espheravision-quest",
   "private": true,
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "ESpheraVision Quest see-through viewer (roadmap Phase 6a). Static web page, no build step. The live map comes through helper/esv_quest_helper.py.",
   "type": "module",
   "license": "GPL-3.0-or-later",

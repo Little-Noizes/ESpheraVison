@@ -36,7 +36,9 @@ plug-in window, or read BUILD-INFO.txt in this download.
 Live map in the Meta Quest 3: see QUEST-LIVE-MAP.txt in this download.
 From version 0.2.0 the open plug-in window sends its finished map to the
 Quest helper on the same computer (UDP port 28500, this computer only, no
-audio). Nothing is sent anywhere if the helper is not running. To switch it
+audio). From version 0.3.0 two numbers go with each map: the lowest and
+highest values behind its 0 to 1 picture. The headset view needs them for
+its background limit. The plug-in's own window and its maths are unchanged. Nothing is sent anywhere if the helper is not running. To switch it
 off, set the Windows environment variable ESV_STREAM_PORT to 0.
 
 To remove: delete the "ESpheraVision.vst3" folder from the VST3 folder.

@@ -67,12 +67,14 @@ ESpheraVision window in Reaper          about 7 maps a second
 ### Packet from the plug-in (version 1)
 
 Little-endian. Full description in `audio_plugins/_ESpheraVision_/stream/esv_stream.h`.
+Plug-in 0.3.0 sends a 48-byte header. Plug-in 0.2.0 sent the first 32 bytes only (no
+scale). The helper and the page read both: they find the map from the header size field.
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | `ESVM` |
 | 4 | 2 | version, 1 |
-| 6 | 2 | header size, 32 |
+| 6 | 2 | header size, 48 (32 from plug-in 0.2.0) |
 | 8 | 4 | frame counter |
 | 12 | 2 + 2 | width, height |
 | 16 | 4 + 4 | horizontal and vertical field of view, degrees (float) |
@@ -80,7 +82,14 @@ Little-endian. Full description in `audio_plugins/_ESpheraVision_/stream/esv_str
 | 25 | 1 | map mode (1 PWD, 2 MVDR, 4 MUSIC, 6 Min-Norm) |
 | 26 | 2 | source id, tells two plug-in windows apart |
 | 28 | 4 | map size in bytes |
-| 32 | | the map: row 0 is the lowest elevation, column 0 is azimuth -180 |
+| 32 | 4 + 4 | scale: the map values that byte 0 and byte 255 stand for (float) |
+| 40 | 4 | flags, bit 0 = the scale is given |
+| 44 | 4 | spare, 0 |
+| 48 | | the map: row 0 is the lowest elevation, column 0 is azimuth -180 |
+
+The scale undoes the plug-in's stretch of every map to 0 to 1:
+`value = min + byte / 255 * (max - min)`. For PWD and MVDR the value is a power in the
+plug-in's own units (not calibrated), so two values compare in decibels.
 
 The helper puts 24 bytes in front before passing it on: `ESVH`, version, header size,
 the time it received the map (ms, float64), and a count. The page uses that time, and a
@@ -152,7 +161,64 @@ What it changed in the page (version 0.2.1):
 
 The jumping picture is a separate matter: the map is scaled to its own loudest point each
 frame, so a quiet room still shows a brightest spot that wanders. That is fixed by the
-background step (roadmap Phase 2), not in this version.
+background limit in version 0.3.0, next section.
+
+## The background limit (roadmap Phase 2a, page, helper and plug-in 0.3.0)
+
+Asked for by Castro after the first live run: listen for 10 seconds to define the
+background, ignore anything below it, and show colours only for sound above it.
+
+How it works:
+
+1. **The plug-in sends the scale of its map.** The core stretches every map to 0 to 1 and
+   keeps the lowest and highest values it used. `core/esv_map_scale.c` reads those two
+   numbers and the stream sends them with the map. The four files copied from SAF are
+   not changed, and the test that proves it still runs.
+2. **The page turns each map back into levels** (`mapLevels` in `stream.js`) and averages
+   them over 0.25 s, in decibels (`smoothLevels`), so a loud sound that stops leaves no
+   long ghost.
+3. **Listening.** One pinch after the three points. Listening starts 1 second later, so the
+   pinch and the tail of a test sound that has just been switched off are not in it, and
+   lasts 10 seconds. For every direction the page keeps the average level and the loudest
+   level (`Background`).
+4. **The limit.** A direction counts only if its level is above its loudest background plus
+   3 dB. Fewer than 20 map cells over the limit counts as nothing. What is drawn is the
+   level less the average background, scaled to the largest excess in the map
+   (`gateLevels`). For PWD that is the map of what has been added to the room since the
+   listen, so a steady background source drops out and a quieter new one still shows.
+5. **The panel** reads how far the loudest spot is above the background, in decibels, for
+   PWD and MVDR. With nothing over the limit it says so and the wall is clear.
+
+Holding a pinch in the live map: 2 seconds goes back to the background step, 4 seconds
+takes the three points again. The panel says which while the press is held.
+
+What has been tried, and on what:
+
+| Tried on | Result |
+|---|---|
+| The plug-in's real maths, PWD: twice the sound pressure | reads +6.02 dB (`tests/test_map_scale.c`) |
+| The same, a source as loud as an even background from all round | reads 12.2 dB over the background in its direction. A 3rd order beam should give 12.3 |
+| The whole rule on maps from the real maths, plug-in default settings, 7 maps a second, 10 s listen, then 15 s of the same kind of background | opened on 0 of 100 maps, in PWD, MVDR and MUSIC (`tests/test_background_limit.c`) |
+| The same with a source as loud as the background, and one 6 dB quieter | shown on 100 of 100 maps, loudest excess within 10 degrees of the source every time |
+| The same with a source 12 dB quieter (3 dB over the background in PWD) | hidden in PWD and MVDR, as the 3 dB limit says. MUSIC showed it on 63 of 100 maps |
+| Made-up maps in the page's own tests: quiet room for a minute, sources at 10, 20 and 40 dB, a steady fan 15 dB up with a new source 7 dB below it | quiet room never opens, sources read their level within 1 dB and sit within 0.6 degrees, the fan drops out and the new source shows (`tests/stream.test.mjs`) |
+| The page in the emulated headset, maps sent through the helper the way the plug-in sends them | background step offered, counted down and set, nothing drawn with the source off, source read as 20 dB over with it on (`tests/run_browser_tests.py`) |
+
+All of that is on made-up sound fields: an even background and one source, no room. On
+steady noise the real maths' map wanders only 0.2 to 0.5 dB, so a 3 dB limit is generous
+there. A real room is not steady. **Whether 3 dB is the right limit in a real room is not
+known until it is tried on the rig.** `?gate=` changes it.
+
+How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
+
+- The limit is applied in the headset page. The plug-in's own window is unchanged.
+- The background is kept as map values, direction by direction, in the map mode in use.
+  The roadmap plans to keep it as the covariance per frequency band inside the plug-in,
+  which would survive a change of map mode or EQ. Here any change in the plug-in window
+  means listening again.
+- The decision uses the map on the screen, not always the PWD level (roadmap S4). In PWD
+  and MVDR that is a level. In MUSIC it is not.
+- Levels are relative. Calibration to dB SPL (roadmap D7) is not done.
 
 ## Files
 
@@ -161,13 +227,13 @@ background step (roadmap Phase 2), not in this version.
 | `index.html` | the page and the written steps |
 | `app.js` | see-through session, blue dot, panel, drawing, live map, results |
 | `geometry.js` | the registration maths, no 3D library, tested on its own |
-| `stream.js` | reading the map messages, finding the hotspot, the clock exchange. No 3D library, tested on its own |
+| `stream.js` | reading the map messages, finding the hotspot, the clock exchange, and the background limit. No 3D library, tested on its own |
 | `helper/esv_quest_helper.py` | the helper program. Python 3.9 or newer, needs the `cryptography` package |
-| `helper/test_helper.py` | 17 tests of the helper |
+| `helper/test_helper.py` | 20 tests of the helper |
 | `helper/collect_licences.py`, `helper/THIRD-PARTY.txt` | used when the helper is packed for Windows |
 | `vendor/three/` | three.js 0.160.0 (MIT), copied in so the page needs no other site and works on a site with no internet |
-| `tests/geometry.test.mjs`, `tests/stream.test.mjs` | 21 maths checks, run with Node |
-| `tests/run_browser_tests.py` | 61 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, and the live map end to end through the helper |
+| `tests/geometry.test.mjs`, `tests/stream.test.mjs` | 32 maths checks, run with Node |
+| `tests/run_browser_tests.py` | 100 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, and the live map end to end through the helper |
 
 ## Run the helper
 
@@ -208,6 +274,10 @@ Same day on GitHub: the same three on Linux, the helper's 17 tests on Windows Se
 2022, the packed helper's self test 4 of 4, and the plug-in's stream test 20 of 20 built
 with Visual Studio.
 
+Recorded result, 26 Dec 2026, evening, same cloud session, versions 0.2.1 then 0.3.0:
+maths 32 of 32, helper 20 of 20, page 100 of 100, and on the plug-in's side the stream
+test 24 of 24, the map scale test 13 of 13 and the background limit test 13 of 13.
+
 What the tests prove:
 
 - Step 1, as before: the page starts a see-through session, takes points from controllers
@@ -244,6 +314,9 @@ not drawn), `?alpha=0.8` (how solid the colours are), `?globe=0` (no globe on th
 `?tip=0.02` (move the controller's blue dot forward along its pointing ray, metres),
 `?pup=16` (panel: degrees above the middle of the view, negative for below), `?pdist=0.7`
 (panel: metres from the head), `?beep=0` (no tone when a point is taken),
+`?bg=10` (background: seconds to listen), `?gate=3` (background: decibels over the loudest
+background before a direction is drawn), `?smooth=0.25` (background: seconds of averaging
+before comparing, 0 for none),
 `?sim` (preview with made-up points, no headset), `?demo` (live map with a hotspot made
 up by the page, no helper; `?demo=20,10` fixes it at 20 deg left, 10 deg up), `?test`
 (registration test first, even when the helper is there).
@@ -253,8 +326,12 @@ up by the page, no helper; `?demo=20,10` fixes it at 20 deg left, 10 deg up), `?
 - Registration is redone each time see-through mode starts. Saving it between sessions
   (anchors) comes later.
 - One flat vertical wall only. Floor, ceiling and other walls come with the full viewer (6b).
-- The map is the plug-in's 0 to 1 picture: there is always a brightest spot, even in a
-  quiet room. Absolute levels and the background gate come with Phase 2.
+- The background limit lives in the page, not the plug-in, and has only been tried on
+  made-up sound fields. Levels are relative, not dB SPL. See the section above.
+- With a plug-in older than 0.3.0, or if the background step is skipped, the map is the
+  plug-in's 0 to 1 picture: there is always a brightest spot, even in a quiet room.
+- The averaging of levels in the page (0.25 s) adds to the lag. Judge the 200 ms lag gate
+  with `?smooth=0`, or count the averaging in.
 - The plug-in window must be open for maps to be sent.
 - Colours on the wall run blue, green, yellow, red from low to high, with only the upper
   part of the range drawn. The plug-in's own window uses a different colour scale

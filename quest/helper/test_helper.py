@@ -26,6 +26,11 @@ import esv_quest_helper as H  # noqa: E402
 # The fixed example packet. Keep it in step with GOLDEN in tests/test_stream.c (the plug-in's
 # own builder is checked against the same bytes) and with quest/tests/stream.test.mjs.
 GOLDEN_PACKET = bytes.fromhex(
+    "4553564d" "0100" "3000" "07000000" "0400" "0200" "0000b443" "00003443" "01" "01" "3412" "08000000"
+    "0000003f" "00000040" "01000000" "00000000"
+    "004080ff00ff00ff")
+# The same example as plug-in 0.2.0 sent it: 32-byte header, no scale. Must still be accepted.
+GOLDEN_PACKET_020 = bytes.fromhex(
     "4553564d" "0100" "2000" "07000000" "0400" "0200" "0000b443" "00003443" "01" "01" "3412" "08000000"
     "004080ff00ff00ff")
 
@@ -67,12 +72,54 @@ def masked_text(text):
 class PacketTests(unittest.TestCase):
     def test_builder_matches_the_fixed_example(self):
         values = [0.0, 0.25, 0.5, 1.0, -1.0, 2.0, float("nan"), 0.999]
-        self.assertEqual(H.build_plugin_packet(values, 4, 2, 360.0, 180.0, mode=1, frame=7, source=0x1234), GOLDEN_PACKET)
+        self.assertEqual(H.build_plugin_packet(values, 4, 2, 360.0, 180.0, mode=1, frame=7, source=0x1234, scale=(0.5, 2.0)),
+                         GOLDEN_PACKET)
+        self.assertEqual(H.build_plugin_packet(values, 4, 2, 360.0, 180.0, mode=1, frame=7, source=0x1234, old_header=True),
+                         GOLDEN_PACKET_020)
 
     def test_parser_reads_the_fixed_example(self):
         info = H.parse_plugin_packet(GOLDEN_PACKET)
         self.assertEqual((info["frame"], info["width"], info["height"], info["mode"], info["source"]), (7, 4, 2, 1, 0x1234))
-        self.assertEqual((info["hfov"], info["vfov"], info["header"]), (360.0, 180.0, 32))
+        self.assertEqual((info["hfov"], info["vfov"], info["header"]), (360.0, 180.0, 48))
+        self.assertEqual(info["scale"], (0.5, 2.0))
+
+    def test_parser_still_reads_a_map_from_plugin_0_2_0(self):
+        info = H.parse_plugin_packet(GOLDEN_PACKET_020)
+        self.assertEqual((info["frame"], info["width"], info["height"], info["mode"], info["source"]), (7, 4, 2, 1, 0x1234))
+        self.assertEqual(info["header"], 32)
+        self.assertIsNone(info["scale"])
+
+    def test_scale_not_given_or_not_usable_reads_as_none(self):
+        g = GOLDEN_PACKET
+        cases = {
+            "flag clear": g[:40] + struct.pack("<I", 0) + g[44:],
+            "not a number": g[:32] + struct.pack("<f", float("nan")) + g[36:],
+            "infinite": g[:36] + struct.pack("<f", float("inf")) + g[40:],
+            "upside down": g[:32] + struct.pack("<ff", 3.0, 2.0) + g[40:],
+        }
+        for name, data in cases.items():
+            info = H.parse_plugin_packet(data)
+            self.assertIsNotNone(info, name)
+            self.assertIsNone(info["scale"], name)
+        values = [0.0, 0.25, 0.5, 1.0, -1.0, 2.0, float("nan"), 0.999]
+        built = H.build_plugin_packet(values, 4, 2, 360.0, 180.0, mode=1, frame=7, source=0x1234)
+        self.assertEqual(built[:32], g[:32])
+        self.assertEqual(built[32:48], bytes(16))
+        self.assertEqual(built[48:], g[48:])
+
+    def test_demo_map_carries_levels(self):
+        demo = H.DemoMap(seed=3)
+        quiet = H.parse_plugin_packet(demo.packet(0.0, (20.0, 10.0), source_db=None))
+        loud = H.parse_plugin_packet(demo.packet(0.0, (20.0, 10.0), source_db=20.0))
+        self.assertIsNotNone(quiet["scale"])
+        self.assertIsNotNone(loud["scale"])
+        # 20 dB over the background in the source's direction: the top of the scale is about 100 times the background
+        ratio = loud["scale"][1] / H.DemoMap.BACKGROUND
+        self.assertTrue(80.0 < ratio < 125.0, ratio)
+        self.assertTrue(quiet["scale"][1] / H.DemoMap.BACKGROUND < 1.5)
+        old = H.parse_plugin_packet(demo.packet(0.0, old_header=True))
+        self.assertIsNone(old["scale"])
+        self.assertEqual(old["header"], 32)
 
     def test_parser_refuses_bad_packets(self):
         g = GOLDEN_PACKET
@@ -119,7 +166,7 @@ class PacketTests(unittest.TestCase):
         for az, el in ((0.0, 0.0), (20.0, 10.0), (-30.6, -5.4)):
             packet = demo.packet(0.0, (az, el))
             self.assertIsNotNone(H.parse_plugin_packet(packet))
-            cells = packet[32:]
+            cells = packet[48:]
             i = max(range(len(cells)), key=cells.__getitem__)
             row, col = divmod(i, 200)
             self.assertLessEqual(abs((-180.0 + col * 1.8) - az), 1.8, (az, el))
@@ -352,7 +399,7 @@ class DemoModeTests(unittest.TestCase):
                 for f in frames:
                     info = H.parse_plugin_packet(f[24:])
                     self.assertEqual((info["width"], info["height"], info["source"]), (200, 100, 0xDE30))
-                    cells = f[24 + 32:]
+                    cells = f[24 + 48:]
                     i = max(range(len(cells)), key=cells.__getitem__)
                     row, col = divmod(i, 200)
                     self.assertLessEqual(abs(-180.0 + col * 1.8), 27.0)          # the sweep is +/-25 deg
