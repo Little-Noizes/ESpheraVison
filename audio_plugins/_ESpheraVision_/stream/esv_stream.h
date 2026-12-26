@@ -10,6 +10,8 @@
  *   - Never blocks and never fails loudly. If nothing is listening, the packets
  *     are dropped by the operating system and the plug-in carries on.
  *   - Not called from the audio thread. The plug-in window's timer calls it.
+ *   - Leaves the host's process as it found it, with one exception on Windows: networking is
+ *     started once (WSAStartup) and never shut down from here.
  *   - No JUCE and no SAF, so the offline tests can build it on Linux and Windows.
  *
  * Packet, version 1. All numbers little-endian. 32-byte header, then the map.

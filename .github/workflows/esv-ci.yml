@@ -260,6 +260,9 @@ jobs:
       #   B  ESpheraVision with its map stream switched off (ESV_STREAM_PORT=0)
       #   C  stock SPARTA PowerMap built from the same tree with the same OpenBLAS
       # It reports only. It does not fail the build.
+      # First result, 26 Dec 2026, 21 runs each: A 20 passed (one heap corruption at the same
+      # place), B 21, C 21. So the crash only showed with the stream on. The stream then stopped
+      # shutting Windows networking down when a plug-in window closes (esv_stream.c).
       - name: Build stock SPARTA PowerMap from the same tree (for the stability comparison)
         if: always()
         shell: pwsh
@@ -276,7 +279,7 @@ jobs:
           $exe = $env:PLUGINVAL_EXE
           if (-not $exe) { $exe = (Get-ChildItem -Recurse pluginval -Filter pluginval.exe | Select-Object -First 1).FullName }
           if (-not $exe) { "pluginval not found, nothing to do"; exit 0 }
-          $repeats = 20
+          $repeats = 40
           $fixedSeeds = @("0x5d3e13f")      # the seed of the run that crashed on 26 Dec 2026
           $summary = @()
           function Repeat-LoadTest($label, $plugin, $streamOff) {

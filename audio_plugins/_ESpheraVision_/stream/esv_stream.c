@@ -38,7 +38,6 @@
 struct esv_stream {
     esv_socket sock;
     int port;                 /* 0 = switched off */
-    int wsaStarted;
     unsigned int frames;
     unsigned int sourceId;
     struct sockaddr_in dest;
@@ -111,6 +110,33 @@ size_t esv_stream_build_packet(unsigned char* buf, size_t bufBytes,
 
 /* ------------------------------------------------------------------ socket */
 
+#ifdef _WIN32
+/*
+ * Windows networking is started once per process and then left running. It is never shut down
+ * from here (no WSACleanup): the plug-in lives inside the host's process, and starting and
+ * stopping the process-wide networking state every time a plug-in window opens and closes is
+ * not something a guest should do. Windows releases it when the process ends.
+ * State: 0 = not tried yet, 1 = started, 2 = another thread is starting it, -1 = failed.
+ */
+static volatile LONG g_winsock = 0;
+
+static int ensure_winsock(void)
+{
+    LONG state = InterlockedCompareExchange(&g_winsock, 2, 0);
+    if (state == 0) {
+        WSADATA wsa;
+        int ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+        InterlockedExchange(&g_winsock, ok ? 1 : -1);
+        return ok;
+    }
+    while (state == 2) {
+        Sleep(1);
+        state = g_winsock;
+    }
+    return state == 1;
+}
+#endif
+
 static void close_socket(esv_stream* s)
 {
     if (s->sock != ESV_BAD_SOCKET) {
@@ -130,12 +156,8 @@ static void open_socket(esv_stream* s)
     if (s->port <= 0)
         return;
 #ifdef _WIN32
-    if (!s->wsaStarted) {
-        WSADATA wsa;
-        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
-            return;
-        s->wsaStarted = 1;
-    }
+    if (!ensure_winsock())
+        return;
 #endif
     sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock == ESV_BAD_SOCKET)
@@ -204,10 +226,6 @@ void esv_stream_destroy(esv_stream* s)
     if (s == NULL)
         return;
     close_socket(s);
-#ifdef _WIN32
-    if (s->wsaStarted)
-        WSACleanup();
-#endif
     free(s->buf);
     free(s);
 }
