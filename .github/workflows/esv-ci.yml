@@ -252,17 +252,19 @@ jobs:
             throw "pluginval reported problems (exit code $($p.ExitCode); -1073741819 is an access violation, a crash)"
           }
 
-      # Stability check, added 26 Dec 2026. One run of the load test above crashed at the end
-      # of its last test (access violation) and the run before it, of the same plug-in code,
-      # passed. pluginval picks a new random seed each time. This step repeats the load test
-      # many times to find out how often that happens and where it comes from:
+      # Stability check, added 26 Dec 2026. pluginval picks a new random seed each time, and one
+      # run of the load test above crashed at the end of its last test (access violation) when
+      # the run before it, of the same plug-in code, had passed. This step repeats the load test:
       #   A  ESpheraVision as built
       #   B  ESpheraVision with its map stream switched off (ESV_STREAM_PORT=0)
       #   C  stock SPARTA PowerMap built from the same tree with the same OpenBLAS
-      # It reports only. It does not fail the build.
-      # First result, 26 Dec 2026, 21 runs each: A 20 passed (one heap corruption at the same
-      # place), B 21, C 21. So the crash only showed with the stream on. The stream then stopped
-      # shutting Windows networking down when a plug-in window closes (esv_stream.c).
+      # History:
+      #   21 runs each, stream as first written: A 20 passed (one heap corruption at the same
+      #   place), B 21, C 21. With the first crash: 2 failures in 23 runs with the stream on,
+      #   none in 42 without.
+      #   The stream then stopped shutting Windows networking down when a plug-in window closes
+      #   (esv_stream.c, commit 43b5ea7). 41 runs each after that: A 41, B 41, C 41.
+      # A must pass every time, or the build fails. B and C are for comparison and only report.
       - name: Build stock SPARTA PowerMap from the same tree (for the stability comparison)
         if: always()
         shell: pwsh
@@ -272,14 +274,15 @@ jobs:
           if ($pm) { "PM_VST3=$($pm.FullName -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 } else { "stock PowerMap was not built" }
           exit 0
 
-      - name: Stability check, load test repeated (report only)
+      - name: Stability check, load test repeated
         if: always()
         shell: pwsh
         run: |
           $exe = $env:PLUGINVAL_EXE
           if (-not $exe) { $exe = (Get-ChildItem -Recurse pluginval -Filter pluginval.exe | Select-Object -First 1).FullName }
           if (-not $exe) { "pluginval not found, nothing to do"; exit 0 }
-          $repeats = 40
+          $repeats = 10
+          $failedA = 0
           $fixedSeeds = @("0x5d3e13f")      # the seed of the run that crashed on 26 Dec 2026
           $summary = @()
           function Repeat-LoadTest($label, $plugin, $streamOff) {
@@ -304,6 +307,7 @@ jobs:
             Remove-Item Env:ESV_STREAM_PORT -ErrorAction SilentlyContinue
             "=== $label : $($seeds.Count - $bad.Count) of $($seeds.Count) runs passed"
             $bad | ForEach-Object { "    $_" }
+            if ($label -like "A-*") { $script:failedA = $bad.Count }
             $script:summary += "$label : $($seeds.Count - $bad.Count) of $($seeds.Count) passed"
           }
           Repeat-LoadTest "A-ESpheraVision" $env:ESV_VST3 $false
@@ -312,6 +316,7 @@ jobs:
           ""
           "STABILITY SUMMARY"
           $summary | ForEach-Object { "  $_" }
+          if ($failedA -gt 0) { throw "ESpheraVision crashed or failed in $failedA of the repeated load tests (seeds above)" }
           exit 0
 
       - name: Attach the pluginval log

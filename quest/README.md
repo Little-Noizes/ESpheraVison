@@ -167,6 +167,9 @@ The helper's tests also run on Windows, and the packed helper runs its self test
 
 Recorded result, 26 Dec 2026, Linux cloud session, Node 22.24, Python 3.13, Chrome
 (headless, software rendering), IWER 2.10.0: maths 21 of 21, helper 17 of 17, page 61 of 61.
+Same day on GitHub: the same three on Linux, the helper's 17 tests on Windows Server
+2022, the packed helper's self test 4 of 4, and the plug-in's stream test 20 of 20 built
+with Visual Studio.
 
 What the tests prove:
 

@@ -36,6 +36,25 @@ stream to the plug-in (version 0.2.0) and a helper program. User steps:
 
 The last four rows are the Phase 0 gate. Castro signed it off on 26 Dec 2026.
 
+Load test finding, 26 Dec 2026 (version 0.2.0, on the build server):
+- The second automatic build of the live map branch crashed in pluginval at the
+  end of its last test. The build before it, of the same plug-in code, had passed.
+- Repeating the load test 21 times each gave: ESpheraVision 20 passed and one
+  heap corruption at the same place, ESpheraVision with the stream switched off
+  21 passed, stock PowerMap from the same build 21 passed. So 2 failures in 23
+  runs with the stream on, none in 42 without.
+- The stream's memory handling was read through and found in bounds. What it did
+  to the whole process was to start Windows networking when a plug-in window
+  opened and shut it down again (WSACleanup) when the window closed. It now
+  starts it once and leaves it running.
+- 41 runs each after that change: 41, 41 and 41 passed. That fits the shutdown
+  being the cause. It does not prove it: at the earlier rate, 41 clean runs would
+  happen by chance about one time in fifty.
+- The automatic build now repeats the load test 11 times and fails if
+  ESpheraVision fails any of them.
+- Whether this has anything to do with the Reaper crash below is not known. That
+  crash was seen with version 0.1.0, which has no stream.
+
 Open after the gate:
 - The same-process crash with PowerMap. Not yet investigated. Wanted: the
   Windows crash record (Event Viewer > Windows Logs > Application, the
