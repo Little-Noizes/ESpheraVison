@@ -60,7 +60,7 @@ import * as THREE from './vendor/three/three.module.min.js';
 import { register, testSpots, checkPoint, stablePoint, direction, hitWall, wallCoords, projectToWall, azEl, landsOnWall, panelTarget, angleSeen, panelStep } from './geometry.js';
 import { parseMessage, findPeak, angleBetween, ClockSync, median, MAP_MODES, mapLevels, encodeLevels, smoothLevels, Background, gateLevels, demoLevels, LEVEL_MODES, LOG_MODES } from './stream.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1';
 const BUILD = '26 Dec 2026';
 
 const query = new URLSearchParams(location.search);
@@ -88,6 +88,7 @@ const BEEP = query.get('beep') !== '0';
 const BG_SECONDS = Math.min(60, Math.max(1, numParam('bg', query.has('sim') ? 2 : 10)));
 const GATE_DB = Math.min(20, Math.max(0, numParam('gate', 3)));
 const SMOOTH_S = Math.min(3, Math.max(0, numParam('smooth', 0.25)));
+const STALL_MS = 6000;           // nothing at all from the helper for this long: the connection is dead, start afresh
 const LISTEN_LEAD_MS = 1000;     // listening starts this long after the pinch, so the pinch itself, and the tail
                                  // of a test sound that has only just been switched off, are not in it
 const TOUCH_STEPS = ['micTop', 'wallAhead', 'wallSecond'];
@@ -137,6 +138,9 @@ const stream = {
   ws: null, wanted: false, connected: false, everConnected: false,
   frames: 0, map: null, lastArrive: 0, arrivals: [], delays: [],
   status: null, clock: new ClockSync(), pingTimer: 0, retryTimer: 0, demoTimer: 0, error: '',
+  lastHeard: 0,        // when anything at all last came from the helper (a map, its state, an answer to a ping)
+  lastKick: 0,         // when the connection was last dropped on purpose
+  reconnects: 0,       // how many times that has happened
 };
 /* the background limit (roadmap Phase 2a) */
 const bg = {
@@ -700,7 +704,8 @@ const levelsArriving = () => !!(stream.map && stream.map.scale && !LOG_MODES.has
 function startListen() {
   const m = stream.map;
   if (!m || performance.now() - stream.lastArrive > 1500) {
-    message = 'No map is arriving, so there is nothing to listen to yet. In Reaper, open the ESpheraVision window.';
+    const l = streamLine();
+    message = l.ok ? 'No map is arriving yet, so there is nothing to listen to. Try again in a moment.' : `Cannot listen yet. ${l.text}`;
     beep(false); panelDirty = true; return;
   }
   if (!m.scale) { bg.why = 'no-levels'; state = 'live'; syncMapShown(); return; }
@@ -870,7 +875,7 @@ function streamInfo() {
     demo: DEMO, connected: stream.connected, frames: stream.frames, fresh,
     rate: fresh ? rate : 0, delayMs: median(stream.delays), rttMs: stream.clock.rtt,
     mode: stream.map ? (MAP_MODES[stream.map.mode] || '') : '',
-    helper: stream.status,
+    helper: stream.status, reconnects: stream.reconnects, error: stream.error,
   };
 }
 
@@ -886,12 +891,18 @@ function connectStream() {
   stream.ws = ws;
   ws.onopen = () => {
     stream.connected = true; stream.everConnected = true; stream.error = ''; panelDirty = true;
-    const ping = () => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping', t0: pageNow() })); };
+    stream.lastHeard = performance.now();
+    const ping = () => {
+      if (stream.ws !== ws) return;
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping', t0: pageNow() }));
+      watchConnection(ws);
+    };
     ping(); setTimeout(ping, 300); setTimeout(ping, 700);
     stream.pingTimer = setInterval(ping, 2000);
     refreshPageStatus();
   };
   ws.onmessage = (e) => {
+    stream.lastHeard = performance.now();
     if (typeof e.data === 'string') {
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
       if (m.type === 'pong') stream.clock.add(m.t0, pageNow(), m.ts);
@@ -900,6 +911,7 @@ function connectStream() {
     }
     const map = parseMessage(e.data);
     if (!map.ok) { stream.error = map.reason; return; }
+    stream.error = '';
     onMap(map);
   };
   ws.onclose = () => {
@@ -909,6 +921,34 @@ function connectStream() {
     scheduleReconnect();
   };
   ws.onerror = () => { stream.error = 'connection to the helper failed'; };
+}
+
+// Drops a connection that has gone quiet and starts a new one.
+// The helper answers every ping and sends its state every second, so silence means the link is
+// dead even though the browser still shows it as open. That happens after the headset has been
+// asleep or off the Wi-Fi for a moment, and the browser can take minutes to notice by itself.
+function dropConnection(ws) {
+  clearInterval(stream.pingTimer);
+  ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
+  try { ws.close(); } catch (e) { /* already gone */ }
+  if (stream.ws === ws) stream.ws = null;
+  stream.connected = false; stream.status = null;
+  stream.reconnects++; stream.lastKick = performance.now();
+  panelDirty = true;
+  refreshPageStatus();
+  scheduleReconnect();
+}
+
+function watchConnection(ws) {
+  const now = performance.now();
+  if (!stream.connected || stream.ws !== ws) return;
+  // 1. nothing heard at all
+  if (now - stream.lastHeard > STALL_MS) { dropConnection(ws); return; }
+  // 2. the helper says it has the map, yet none has reached this page for a while: try a fresh connection
+  //    (not if the page cannot read the maps: a new connection would not change that)
+  const h = stream.status;
+  if (h && h.pluginAlive && !stream.error && now - stream.lastArrive > 4000 && now - stream.lastKick > 10000) { dropConnection(ws); return; }
+  refreshPageStatus();
 }
 
 function scheduleReconnect() {
@@ -942,7 +982,16 @@ function streamLine() {
   const s = streamInfo();
   if (s.demo) return { ok: true, text: 'Demo map, made up by this page. Not from the plug-in.' };
   if (!s.connected) return { ok: false, text: stream.everConnected ? 'Lost the helper on the computer. Trying again...' : 'Connecting to the helper on the computer...' };
-  if (!s.fresh) return { ok: false, text: 'No map arriving. In Reaper, open the ESpheraVision window and check that sound reaches the track.' };
+  if (!s.fresh) {
+    // Say which link is broken. The helper reports whether the plug-in's maps are reaching it.
+    const h = s.helper;
+    if (h && h.pluginAlive) {
+      return { ok: false, text: stream.error
+        ? `The computer is sending the map, but this page cannot read it (${stream.error}). The helper and the plug-in may be from different downloads.`
+        : 'The computer has the map, but it is not reaching the headset. Connecting again...' };
+    }
+    return { ok: false, text: 'No map: the helper on the computer is getting none from the plug-in. In Reaper, open the ESpheraVision window and check that sound reaches the track.' };
+  }
   const helperDemo = s.helper && s.helper.demo;
   const two = s.helper && s.helper.sources > 1 ? ' Two plug-in windows are sending.' : '';
   const age = s.delayMs !== null ? `, ${fmt(Math.max(0, s.delayMs), 0)} ms old on arrival` : '';
@@ -1104,7 +1153,8 @@ function drawPanel(now) {
     g.fillStyle = '#8fb8d8'; g.font = `400 29px ${FONT}`;
     const fresh = performance.now() - stream.lastArrive < 1500;
     g.fillStyle = fresh ? '#8fb8d8' : '#ffb3b3';
-    g.fillText(fresh ? `${bg.data ? bg.data.maps : 0} maps heard so far.` : 'No map arriving. In Reaper, check the ESpheraVision window is open.', 60, 456, W - 120);
+    if (fresh) g.fillText(`${bg.data ? bg.data.maps : 0} maps heard so far.`, 60, 456, W - 120);
+    else wrapText(g, streamLine().text, 60, 456, W - 120, 36);
   }
 
   if (state === 'show' && reg) {
@@ -1450,6 +1500,9 @@ window.__esv = {
       line: backgroundLine().text, seconds: BG_SECONDS, gateDb: GATE_DB, spreadDb: bg.info ? bg.info.spreadDb : null };
   },
   demo,                                         // the page's made-up map: demo.on, demo.db, demo.fan
+  // For the tests: makes this page deaf to the helper, the way a dead connection is, without closing it.
+  testStall() { if (stream.ws) { stream.ws.onmessage = null; stream.lastHeard = performance.now(); } },
+  get streamLine() { return streamLine().text; },
   holdText(ms) { const a = holdAction(ms); return a ? HOLD_WORDS[a]() : ''; },
   resultsText,
   // Colour drawn at a point in the room, [r, g, b, a] 0..255. Preview only (one flat screen).

@@ -129,6 +129,20 @@ If something is wrong
   Windows Security > Firewall > Allow an app), or office or guest Wi-Fi that
   stops devices seeing each other. A phone hotspot is a good fallback.
 - Page loads but Start live map is grey: the line under the buttons says why.
+- Headset says "No map", but the plug-in window in Reaper shows a map:
+  1. Look at the helper window. If its title starts with "Select", it is
+     paused: a click inside a Windows console window does that. Click on it
+     and press Esc. (Helper 0.3.0 and earlier stopped passing the map on
+     while paused. From 0.3.1 a click no longer pauses it, and the map
+     keeps flowing whatever the window does.)
+  2. The headset has been asleep or off the Wi-Fi for a moment. Page 0.3.0
+     and earlier: leave see-through and reload the page. From 0.3.1 the
+     page notices within a few seconds and connects again by itself.
+  3. In the ESpheraVision window click About. It should say "Quest map
+     stream: on" and count the maps sent.
+  From 0.3.1 the panel says which link is broken: "the helper on the
+  computer is getting none from the plug-in" (look at Reaper), or "the
+  computer has the map, but it is not reaching the headset" (network).
 - "Two plug-in windows are sending": close one ESpheraVision window.
 - Panel says "No background limit: this plug-in build sends no levels": the
   plug-in is older than 0.3.0. Install the one from this download.

@@ -495,8 +495,8 @@ def main():
             page.wait_for_timeout(1800)
             st = page.evaluate("__esv.stream")
             shown = page.inner_text("#liveStatus")
-            chk.ok(st["connected"] and not st["fresh"] and "No map arriving" in shown,
-                   "with the plug-in silent, the page says no map is arriving", shown)
+            chk.ok(st["connected"] and not st["fresh"] and "getting none from the plug-in" in shown,
+                   "with the plug-in silent, the page says the helper is getting no map from the plug-in", shown)
             sending.set()
             page.wait_for_function("__esv.stream.frames > 12", timeout=15000)
             st = page.evaluate("__esv.stream")
@@ -547,6 +547,21 @@ def main():
             page.wait_for_function("__esv.stream.fresh && __esv.markerVisible", timeout=8000)
             chk.ok(True, "and carries on when they start again")
             chk.ok(not errors, "no page errors while the helper is running", "; ".join(errors)[:300])
+
+            # ---- a connection that has died without the browser noticing (headset asleep, Wi-Fi blip)
+            before = page.evaluate("__esv.stream.reconnects")
+            page.evaluate("__esv.testStall()")                        # the page hears nothing more on this connection
+            page.wait_for_timeout(2500)
+            chk.ok(not page.evaluate("__esv.stream.fresh"), "connection gone quiet: the map stops, as on the headset")
+            try:
+                page.wait_for_function(f"__esv.stream.reconnects > {before} && __esv.stream.connected && __esv.stream.fresh", timeout=15000)
+                back = True
+            except Exception:
+                back = False
+            chk.ok(back, "the page notices within a few seconds, connects again by itself, and the map is back",
+                   f"reconnected {page.evaluate('__esv.stream.reconnects') - before} time(s)")
+            page.wait_for_function("__esv.peak && __esv.markerVisible", timeout=8000)
+            chk.ok(page.evaluate("__esv.background.set"), "and the background that was set is still in use")
 
             # ------------------------------------ 6. maps as plug-in 0.2.0 sent them: no levels
             print("Maps from plug-in 0.2.0 (no levels)")

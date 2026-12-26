@@ -17,6 +17,7 @@ import ssl
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -407,6 +408,80 @@ class DemoModeTests(unittest.TestCase):
                 self.assertTrue(h.hub.status()["demo"])
             finally:
                 h.stop()
+
+
+class HeldUpWindowTests(unittest.TestCase):
+    """
+    On Windows a click inside the helper's window starts "select" mode, and Windows then holds up
+    whatever the program prints. Reported 26 Dec 2026: "No map arriving" in the headset while the
+    plug-in was running. The map must keep flowing whatever the window does.
+    """
+
+    class StuckWindow:
+        """Stands in for a window that takes nothing: write() waits until released."""
+        def __init__(self):
+            self.release = threading.Event()
+            self.waiting = threading.Event()
+        def write(self, text):
+            self.waiting.set()
+            self.release.wait()
+            return len(text)
+        def flush(self):
+            self.release.wait()
+
+    def setUp(self):
+        H.log_flush()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.real_stdout = sys.stdout
+        self.window = self.StuckWindow()
+        sys.stdout = self.window
+
+    def tearDown(self):
+        self.window.release.set()
+        H.log_flush()
+        sys.stdout = self.real_stdout
+        self.tmp.cleanup()
+
+    def test_log_never_waits_for_the_window(self):
+        t0 = time.monotonic()
+        for k in range(2000):                      # more lines than the queue holds
+            H.log(f"line {k}")
+        self.assertLess(time.monotonic() - t0, 1.0, "log() must return at once even when the window takes nothing")
+        self.assertTrue(self.window.waiting.wait(2.0), "the printing thread should be the one that is waiting")
+
+    def test_maps_keep_flowing_while_the_window_is_held_up(self):
+        h = H.Helper(udp_port=0, https_port=0, http_port=0, bind="127.0.0.1", cert_dir=self.tmp.name, quiet=False).start()
+        try:
+            ctx = H.client_context(h.cert_path)
+            raw = socket.create_connection(("127.0.0.1", h.https_port), timeout=5)
+            s = ctx.wrap_socket(raw, server_hostname="127.0.0.1")
+            key = base64.b64encode(os.urandom(16)).decode()
+            host = f"127.0.0.1:{h.https_port}"
+            s.sendall((f"GET /ws HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                       f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: https://{host}\r\n\r\n").encode())
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += s.recv(1)
+            self.assertIn(b" 101 ", head)
+            buf = bytearray()
+            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            got = 0
+            try:
+                for k in range(8):                 # the helper has things to say after the first map: with the
+                    values = [((i + k) % 256) / 255.0 for i in range(200 * 100)]   # window stuck it must not wait
+                    packet = H.build_plugin_packet(values, 200, 100, frame=k + 1, source=0x77, scale=(1e-4, 2e-3))
+                    u.sendto(packet, ("127.0.0.1", h.udp_port))
+                    payload = recv_ws(s, buf, 0x2, timeout=3.0)
+                    if payload is not None and payload[24:] == packet:
+                        got += 1
+                    time.sleep(0.05)
+            finally:
+                u.close()
+                s.close()
+            self.assertTrue(self.window.waiting.is_set(), "the window really was held up during the test")
+            self.assertEqual(got, 8, "every map must reach the page although the window takes no text")
+        finally:
+            h.stop()
 
 
 if __name__ == "__main__":

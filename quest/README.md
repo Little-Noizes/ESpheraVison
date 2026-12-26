@@ -217,6 +217,38 @@ steady noise the real maths' map wanders only 0.2 to 0.5 dB, so a 3 dB limit is 
 there. A real room is not steady. **Whether 3 dB is the right limit in a real room is not
 known until it is tried on the rig.** `?gate=` changes it.
 
+### First try on the rig, 26 Dec 2026: "No map arriving" (helper and page 0.3.1)
+
+Castro, version 0.3.0, at the background step: the panel said no map was arriving, while
+the PowerMap and ESpheraVision windows in Reaper both showed their maps. So the page was
+connected to the helper, and the map was being lost somewhere between the plug-in window
+and the page. Which link it was is not known at the time of writing: it depends on what
+the helper window showed.
+
+Two real faults were found by reading the code, and both are fixed in 0.3.1 whether or
+not either was the cause on the day:
+
+- **A click in the helper's window could stop the map.** On Windows a click inside a
+  console window starts "select" mode, and Windows then holds up whatever the program
+  prints until Enter or Esc is pressed. The helper printed its messages straight from the
+  thread that takes the plug-in's maps, so that thread stopped at its next message (within
+  30 seconds). The page stayed connected and showed "No map arriving". Shown by test: with
+  the window held up, 0 of 8 maps got through the old way, 8 of 8 now
+  (`HeldUpWindowTests` in `helper/test_helper.py`). Now messages go through a queue to a
+  printing thread of their own, and the helper switches the click-to-pause mode off for its
+  window when it starts.
+- **A dead connection was not noticed.** If the headset slept or dropped off the Wi-Fi for
+  a moment, the browser could keep showing the connection as open for minutes. The page now
+  treats 6 seconds of silence from the helper as a dead link (the helper answers a ping
+  every 2 seconds and sends its state every second) and connects again by itself. The
+  background that was set is kept.
+
+Also new: the panel says which link is broken. "The helper on the computer is getting none
+from the plug-in" points at Reaper. "The computer has the map, but it is not reaching the
+headset" points at the network.
+
+The plug-in is unchanged (0.3.0). Only the `QuestHelper` folder needs replacing.
+
 How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
 
 - The limit is applied in the headset page. The plug-in's own window is unchanged.
@@ -237,11 +269,11 @@ How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
 | `geometry.js` | the registration maths, no 3D library, tested on its own |
 | `stream.js` | reading the map messages, finding the hotspot, the clock exchange, and the background limit. No 3D library, tested on its own |
 | `helper/esv_quest_helper.py` | the helper program. Python 3.9 or newer, needs the `cryptography` package |
-| `helper/test_helper.py` | 20 tests of the helper |
+| `helper/test_helper.py` | 22 tests of the helper |
 | `helper/collect_licences.py`, `helper/THIRD-PARTY.txt` | used when the helper is packed for Windows |
 | `vendor/three/` | three.js 0.160.0 (MIT), copied in so the page needs no other site and works on a site with no internet |
 | `tests/geometry.test.mjs`, `tests/stream.test.mjs` | 33 maths checks, run with Node |
-| `tests/run_browser_tests.py` | 100 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, and the live map end to end through the helper |
+| `tests/run_browser_tests.py` | 103 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, a dead connection, and the live map end to end through the helper |
 
 ## Run the helper
 
@@ -283,7 +315,8 @@ Same day on GitHub: the same three on Linux, the helper's 17 tests on Windows Se
 with Visual Studio.
 
 Recorded result, 26 Dec 2026, evening, same cloud session, versions 0.2.1 then 0.3.0:
-maths 33 of 33, helper 20 of 20, page 100 of 100, and on the plug-in's side the stream
+maths 33 of 33, helper 20 of 20, page 100 of 100 (0.3.1: helper 22 of 22, page 103 of
+103), and on the plug-in's side the stream
 test 24 of 24, the map scale test 13 of 13 and the background limit test 13 of 13.
 
 What the tests prove:

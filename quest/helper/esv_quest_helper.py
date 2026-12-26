@@ -33,6 +33,7 @@ import ipaddress
 import json
 import math
 import os
+import queue
 import random
 import re
 import select
@@ -44,7 +45,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 
 PLUGIN_MAGIC = b"ESVM"          # packet from the plug-in, see stream/esv_stream.h
 PLUGIN_HEADER_BYTES = 32            # the shortest header there is (plug-in 0.2.0, no scale)
@@ -73,8 +74,73 @@ def now_ms():
     return time.time() * 1000.0
 
 
+# What the helper tells the person at the computer goes through a queue and is printed by one
+# thread of its own. The threads that pass the map on never wait for the window.
+# Why: on Windows, a click inside a console window starts "select" mode, and Windows then holds
+# up whatever the program prints until Enter or Esc is pressed. Version 0.3.0 printed straight
+# from the thread that takes the plug-in's maps, so one click in the window could stop the map
+# reaching the headset while everything looked alive (reported 26 Dec 2026: "No map arriving"
+# in the headset with the plug-in running).
+_log_queue = queue.Queue(maxsize=500)
+_log_thread = None
+_log_lock = threading.Lock()
+
+
+def _log_printer():
+    while True:
+        line = _log_queue.get()
+        try:
+            print(line, flush=True)
+        except (OSError, ValueError):
+            pass                              # no window to print to: nothing to be done about it
+
+
 def log(text):
-    print(time.strftime("%H:%M:%S") + "  " + text, flush=True)
+    """Queues one line for the window. Never waits: if the window is held up and the queue is full, the oldest line is dropped."""
+    global _log_thread
+    if _log_thread is None:
+        with _log_lock:
+            if _log_thread is None:
+                _log_thread = threading.Thread(target=_log_printer, name="esv-log", daemon=True)
+                _log_thread.start()
+    line = time.strftime("%H:%M:%S") + "  " + text
+    while True:
+        try:
+            _log_queue.put_nowait(line)
+            return
+        except queue.Full:
+            try:
+                _log_queue.get_nowait()
+            except queue.Empty:
+                pass
+
+
+def log_flush(timeout=2.0):
+    """Waits, for a short time only, until what has been queued is printed. For the tests and for the end of the program."""
+    end = time.monotonic() + timeout
+    while not _log_queue.empty() and time.monotonic() < end:
+        time.sleep(0.01)
+
+
+def console_no_pause():
+    """
+    Windows: switches off the console's "QuickEdit" mode for this window, so a click inside it no
+    longer pauses the program. Returns True if it was switched off. Text can still be selected
+    from the window's menu (Edit > Mark). Does nothing on other systems, or when there is no console.
+    """
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-10)                  # the window's input
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        wanted = (mode.value & ~0x0040) | 0x0080             # QuickEdit off; 0x0080 makes the change take effect
+        return bool(kernel32.SetConsoleMode(handle, wanted))
+    except Exception:
+        return False
 
 
 # --------------------------------------------------------------------------- packets
@@ -898,6 +964,7 @@ def main(argv=None):
     if args.selftest:
         return selftest()
 
+    console_no_pause()
     helper = Helper(udp_port=args.udp_port, https_port=args.https_port,
                     http_port=(None if args.http_port < 0 else args.http_port),
                     bind=args.bind, page_dir=args.page_dir, cert_dir=args.cert_dir,
