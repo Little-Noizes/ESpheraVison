@@ -46,20 +46,32 @@ Each session
 4. The page shows "Map (PWD): 7 a second". Press Start live map and allow
    see-through and hand tracking.
 
-5. Register the mic with three touches, as the floating panel says:
-     a. blue dot on the TOP of the ZM-1,
-     b. blue dot on the wall straight ahead of the red dot, at mic height,
-     c. blue dot on the same wall about 1 m to one side.
-   Hold still on each point, then pinch with your OTHER hand (a pinch with
-   the same hand moves the fingertip), or pull a controller trigger.
+5. Take three points. A panel floats straight ahead of you, just above the
+   middle of your view. It follows your head and says which point is next:
+     Step 1: the very top of the ZYLIA,
+     Step 2: the wall straight ahead of the red dot, at mic height,
+     Step 3: the same wall about 1 m to one side.
+   Every point is taken the same way:
+     a. Put your RIGHT index finger on the point and KEEP IT THERE. A dot
+        sits on the fingertip: blue while it moves, green once it is still.
+     b. With your LEFT hand, make one quick pinch (thumb and index finger
+        together, palm away from you).
+     c. Keep the right finger still until the panel shows the next step.
+        The panel says "Point taken" and the headset gives a short tone.
+   If the finger was moving the panel says "Not taken": try again.
+   (Controllers also work: front of the right controller on the point, left
+   trigger to confirm. Left-handed: add ?probe=left to the address.)
 
 6. The map appears on the wall. White cross = hotspot. The ring round it is
    the pass mark (5 degrees). The small globe on the mic shows the whole map,
    in case the loudest direction is not on this wall.
 
-7. To check a position: blue dot on the loudspeaker, pinch with the other
-   hand. The panel reads how far the hotspot is from that point, in cm and
-   degrees. Hold a pinch for 2 seconds to register again.
+   You can walk around. Only the mic has to stay where it is. If the mic is
+   moved, hold a pinch for 2 seconds and take the three points again.
+
+7. To check a position: right index finger on the loudspeaker, keep it
+   there, one quick pinch with the left hand. The panel reads how far the
+   hotspot is from that point, in cm and degrees.
 
 8. To finish: palm-up pinch (or the controller's menu button) to leave
    see-through. The results are listed on the page, with a Copy button.

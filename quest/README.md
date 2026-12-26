@@ -117,6 +117,43 @@ What it changed in the page (version 0.2.0):
 
 Not yet shown: the 4 cm gate at 1.5 m against taped marks set out with a tape measure.
 
+## Result on the real headset, 26 Dec 2026 (Step 2, first live run)
+
+Castro, Meta Quest 3, hands only, home desktop running Reaper, ESpheraVision 0.2.0 and the
+helper. Not a measured run: no tape measure and no walk test yet.
+
+| Check | Result |
+|---|---|
+| Headset reaches the helper's page over Wi-Fi, certificate warning accepted | yes |
+| Page offers Start live map and Start registration test | yes |
+| Live map appears after the three points | yes ("it kinda works") |
+| Direction of the hotspot | correct |
+| Picture steady | no: "image keeps jumping" |
+| Instruction panel readable | no: it sat to the left and stayed out of view when the head turned |
+| Set-up steps clear | no: "a bit flimsy" |
+
+What it changed in the page (version 0.2.1):
+
+- **The panel is now straight ahead**, 16 degrees above the middle of the view, 0.7 m away,
+  and follows the head (`panelTarget` and `panelStep` in `geometry.js`). It stays put for
+  head movements under 10 degrees so the words do not swim. Before, it sat 32 degrees to
+  one side and only moved once it was 37 degrees further off, so it could be 69 degrees
+  from where the head pointed. Options `?pup=` and `?pdist=` move it.
+- **The steps are written as numbered actions, hand by hand**, in Castro's words: right
+  index finger on the point and keep it there, one quick pinch with the left hand, keep
+  still until the panel shows the next step.
+- **The page now shows that it has taken a point**: the dot on the fingertip turns green
+  when it has been held still, the panel shows "Point 1 taken" across the top, and the
+  headset gives a short tone (`?beep=0` turns it off; never during the live map).
+- **A point taken while the hand is moving is refused** in the three set-up steps, with
+  the reason on the panel. After two refusals in a row the next press is taken with a
+  warning, so a hand the headset cannot track steadily does not block the set-up.
+- The live panel says that the viewer can walk around and that only the mic must stay put.
+
+The jumping picture is a separate matter: the map is scaled to its own loudest point each
+frame, so a quiet room still shows a brightest spot that wanders. That is fixed by the
+background step (roadmap Phase 2), not in this version.
+
 ## Files
 
 | File | What |
@@ -205,6 +242,8 @@ mic to its centre, metres), `?tol=0.04` (registration test pass radius, metres),
 `?pass=5` (live map pass mark, degrees), `?floor=0.7` (live map: values below this are
 not drawn), `?alpha=0.8` (how solid the colours are), `?globe=0` (no globe on the mic),
 `?tip=0.02` (move the controller's blue dot forward along its pointing ray, metres),
+`?pup=16` (panel: degrees above the middle of the view, negative for below), `?pdist=0.7`
+(panel: metres from the head), `?beep=0` (no tone when a point is taken),
 `?sim` (preview with made-up points, no headset), `?demo` (live map with a hotspot made
 up by the page, no helper; `?demo=20,10` fixes it at 20 deg left, 10 deg up), `?test`
 (registration test first, even when the helper is there).

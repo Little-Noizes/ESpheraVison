@@ -129,8 +129,61 @@ def main():
         kind = page.evaluate("__esv.probeKind")
         chk.ok(kind == "right controller", "blue dot is on the right controller", kind)
 
+        # ---- the instruction panel: straight ahead, just above the middle of the view, and it follows
+        def head(yaw_deg=0.0, pitch_deg=0.0):
+            y, p_ = math.radians(yaw_deg) / 2, math.radians(pitch_deg) / 2     # yaw then pitch
+            page.evaluate(f"xrDevice.quaternion.set({math.cos(y) * math.sin(p_)}, {math.sin(y) * math.cos(p_)},"
+                          f" {-math.sin(y) * math.sin(p_)}, {math.cos(y) * math.cos(p_)})")
+
+        def panel_ok(label, wait_ms=1500):
+            page.wait_for_timeout(wait_ms)
+            v = page.evaluate("__esv.panel")
+            chk.ok(abs(v["side"]) < 2 and abs(v["up"] - 16) < 2 and abs(v["dist"] - 0.7) < 0.03, label,
+                   f"{v['side']:+.1f} deg to the side, {v['up']:.1f} deg above the middle, {v['dist']:.2f} m away")
+
+        panel_ok("panel is straight ahead, 16 deg above the middle of the view, 0.7 m away", 600)
+        head(70)
+        panel_ok("head turned 70 deg left: the panel comes round in front again")
+        head(70, -40)
+        panel_ok("looking 40 deg down (at the mic): the panel comes down with the view")
+        head(-150, 10)
+        panel_ok("head turned right round: the panel follows")
+        head(-150 + 6, 10)
+        page.wait_for_timeout(700)
+        v = page.evaluate("__esv.panel")
+        chk.ok(4 < v["side"] < 8 and not v["following"], "a small head movement leaves the panel where it is (words do not swim)",
+               f"{v['side']:+.1f} deg to the side")
+        head(0, 0)
+        page.evaluate("xrDevice.position.set(1.4, 1.6, 2.0)")
+        panel_ok("walking a metre away: the panel comes along")
+        page.evaluate("xrDevice.position.set(0.4, 1.6, 1.0)")
+        page.wait_for_timeout(900)
+        page.screenshot(path=os.path.join(args.shots, "emulator-step1.png"))
+        txt = page.evaluate("__esv.panelText")
+        chk.ok("Step 1 of 3" in txt and "RIGHT controller" in txt and "Keep it there" in txt and "LEFT controller" in txt,
+               "step 1 says which hand does what, and to keep it there", txt[:120])
+
+        # ---- a point taken on the move is refused; a still one is taken and says so
+        page.evaluate("window.__wiggle = setInterval(() => xrDevice.controllers.right.position.set("
+                      "0.2 + 0.2 * Math.random(), 1.3 + 0.2 * Math.random(), -0.4), 25)")
+        page.wait_for_timeout(1300)
+        chk.ok(not page.evaluate("__esv.probeReady"), "while the hand moves the dot is not green")
+        page.evaluate("xrDevice.controllers.right.updateButtonValue('trigger', 1)")
+        page.wait_for_timeout(120)
+        page.evaluate("xrDevice.controllers.right.updateButtonValue('trigger', 0)")
+        page.wait_for_timeout(150)
+        page.evaluate("clearInterval(window.__wiggle)")
+        chk.ok(page.evaluate("__esv.state") == "micTop" and "Not taken" in page.evaluate("__esv.message")
+               and page.evaluate("__esv.flash") == "Not taken",
+               "a press while the hand is moving is refused, and the panel says why", page.evaluate("__esv.message"))
+        page.evaluate("xrDevice.controllers.right.position.set(0.0, 1.55, 0.0)")
+        page.wait_for_timeout(450)
+        chk.ok(page.evaluate("__esv.probeReady"), "held still, the dot turns green")
+
         touch((0.0, 1.55, 0.0))
         chk.ok(page.evaluate("__esv.state") == "wallAhead", "mic point taken")
+        chk.ok(page.evaluate("__esv.flash") == "Point 1 taken" and "Step 2 of 3" in page.evaluate("__esv.panelText"),
+               "the panel says Point 1 taken and moves to step 2", page.evaluate("__esv.flash"))
         touch((0.0, 1.5, -1.5))
         chk.ok(page.evaluate("__esv.state") == "wallSecond", "straight-ahead point taken")
         touch((0.05, 1.2, -1.5))                           # too close to mark C: must be refused
@@ -196,6 +249,10 @@ def main():
             page.evaluate("xrDevice.hands.left.updatePinchValue(0)")
             page.wait_for_timeout(250)
 
+        txt = page.evaluate("__esv.panelText")
+        chk.ok("RIGHT index finger on the very top of the ZYLIA. Keep it there." in txt
+               and "one quick pinch with your LEFT hand" in txt and "until this panel shows Step 2" in txt,
+               "with hands, step 1 reads: right index finger on top, keep it there, pinch with the left, wait for step 2", txt[:140])
         pinch_left((0.0, 1.5, 0.0))
         chk.ok(page.evaluate("__esv.state") == "wallAhead", "left pinch confirms the mic point")
         pinch_left((0.0, 1.5, -1.5))
