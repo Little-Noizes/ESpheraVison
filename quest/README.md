@@ -8,6 +8,10 @@ a static web page with no build step, and a small helper program for the live ma
 | 1 | Registration test page: place the ZM-1 in the room from three touched points, draw test spots on the wall, read the error against taped marks | built. **Dry run on a real Quest 3, 26 Dec 2026** (below). The measured run at 1.5 m with a tape measure is still to do |
 | 2 | Live map from the plug-in, through a small helper program on the computer | **built and tested with an emulated headset, 26 Dec 2026. Not yet tried on the rig** |
 | 3 | Castro's judgement in the headset | not started |
+| 6b | Whole room: the map on every wall, the floor and the ceiling, from the headset's scan of the room | **built and tested with an emulated headset, 27 Dec 2026 (page and helper 0.4.0). Not yet tried on a headset.** Section "The whole room" below |
+
+The build that worked on the rig on 27 Dec 2026 (plug-in 0.3.0, page and helper 0.3.1,
+front wall only) is kept unchanged as branch `backup/working-2026-12-27`.
 
 Public page: https://little-noizes.github.io/ESpheraVison/ (served from the `gh-pages`
 branch, which holds a copy of this folder without the tests and the helper). It still
@@ -249,6 +253,71 @@ headset" points at the network.
 
 The plug-in is unchanged (0.3.0). Only the `QuestHelper` folder needs replacing.
 
+## The whole room (roadmap Phase 6b, page and helper 0.4.0)
+
+Castro, 27 Dec 2026, after the first working run: sources were easy to see on the front
+wall only, and he asked for the whole room. Up to 0.3 the map was drawn on the one wall
+taken by touch. A source anywhere else showed only on the small globe on the mic.
+
+What the page does now (live map only):
+
+1. **Asks the headset for its scan of the room.** WebXR `plane-detection`, asked for as
+   an optional extra when see-through starts, so the session starts with or without it.
+   On the Quest the planes are the walls, floor, ceiling and furniture from the headset's
+   own room set-up, each a flat polygon with a label. `room.js` turns each into a surface.
+   Walls, floor and ceiling are used. Furniture, doors and windows are left out.
+2. **Room step, before the three points.** If planes arrive, the panel says what was
+   found and goes straight on. If none arrive in 3 seconds and the headset can be asked
+   to scan (`XRSession.initiateRoomCapture`, a Quest addition), the panel offers it: one
+   pinch to scan, or hold 2 seconds to carry on without. The scan is read again every
+   half second, so a scan that arrives late, or changes, is picked up while running.
+3. **Draws the map on every surface.** Same shader as before: each point of a surface is
+   coloured by the map value in the direction from the mic to that point. So nothing
+   about the map itself has changed, only what it is painted on.
+4. **Puts the hotspot on the first surface the loudest direction meets**, turned to lie
+   flat on it, with a thin beam from the mic to it. The panel names the surface: the
+   front wall in tape measure terms as before, otherwise for example "on the wall on the
+   mic's left, 1.40 m above floor, 2.8 m from the mic".
+5. **Checks a touched point by angle.** The angle at the mic between the touched point
+   and the hotspot is the pass mark (5 degrees), wherever the point is. The distance is
+   along the surface if the point is within 30 cm of it, otherwise the distance from the
+   point to the beam. So a loudspeaker on a stand can be checked.
+6. **With no scan** the known surfaces are the wall taken by touch and the floor (the
+   headset gives heights above the floor). Both are used out to 3 m from the mic, and a
+   dome of 3 m round the mic takes every other direction. The three make one closed
+   shape, a ball round the mic sliced by the wall and the floor, so a hotspot crossing
+   from wall to dome does not jump or double. The radius grows by itself if the mic is
+   more than 2 m from the wall or the floor (1.5 times the larger).
+7. **With part of a scan** (a wall missing), the dome fills the gap. It is kept off the
+   scanned surfaces by a list of which directions meet one, worked out to 1 degree.
+
+The one thing to keep in mind: **the mic knows direction, not distance.** The surfaces
+give the spot a place. A source standing clear of the walls is drawn on the wall behind
+it, and lines up with it only when seen from near the mic. The beam is there to show the
+whole line.
+
+Options: `?room=0` (do not ask for the scan), `?dome=0` (no dome), `?domer=3` (dome
+radius, metres), `?beam=0` (no beam), `?simroom` with `?sim` (preview with a made-up
+scan). `?room=0&dome=0` gives the front wall only, 5 m by 3 m, as up to 0.3.
+
+What has and has not been checked:
+
+- Checked on a computer: the surface maths (`tests/room.test.mjs`), the picture itself in
+  the desktop preview with a made-up room (red where the source is, on each of the six
+  surfaces and on the dome, and at the join of wall and dome), and the whole path in
+  Meta's headset emulator with a scan handed over the way a headset does it (planes with
+  a pose, a polygon and a label, a table among them).
+- **Not checked: a real Quest.** Unknowns: what labels the real browser gives its planes
+  (the page accepts `wall`, `floor`, `ceiling` and the Quest's longer wall names, and the
+  results text lists whatever it was given), how soon the scan arrives after see-through
+  starts, whether the scan question is shown, and whether the view keeps up with the
+  whole room drawn (one extra full-view layer of a cheap shader).
+
+Limits: the page does not work out what the mic can see, so in a room that is not a plain
+box a hotspot can also show on a wall hidden from the mic. Reflections off walls show as
+weaker spots on those walls, which is true to the sound field but can be read as a second
+source.
+
 How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
 
 - The limit is applied in the headset page. The plug-in's own window is unchanged.
@@ -268,12 +337,13 @@ How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
 | `app.js` | see-through session, blue dot, panel, drawing, live map, results |
 | `geometry.js` | the registration maths, no 3D library, tested on its own |
 | `stream.js` | reading the map messages, finding the hotspot, the clock exchange, and the background limit. No 3D library, tested on its own |
+| `room.js` | the surfaces of the room: from the headset's scan, or the touched wall, floor and dome without one. No 3D library, tested on its own |
 | `helper/esv_quest_helper.py` | the helper program. Python 3.9 or newer, needs the `cryptography` package |
-| `helper/test_helper.py` | 22 tests of the helper |
+| `helper/test_helper.py` | 23 tests of the helper |
 | `helper/collect_licences.py`, `helper/THIRD-PARTY.txt` | used when the helper is packed for Windows |
 | `vendor/three/` | three.js 0.160.0 (MIT), copied in so the page needs no other site and works on a site with no internet |
-| `tests/geometry.test.mjs`, `tests/stream.test.mjs` | 33 maths checks, run with Node |
-| `tests/run_browser_tests.py` | 103 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, a dead connection, and the live map end to end through the helper |
+| `tests/geometry.test.mjs`, `tests/stream.test.mjs`, `tests/room.test.mjs` | 45 maths checks, run with Node |
+| `tests/run_browser_tests.py` | 147 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, a dead connection, the live map end to end through the helper, and the whole room with a made-up scan, with an emulated scan, and with none |
 
 ## Run the helper
 
@@ -318,6 +388,10 @@ Recorded result, 26 Dec 2026, evening, same cloud session, versions 0.2.1 then 0
 maths 33 of 33, helper 20 of 20, page 100 of 100 (0.3.1: helper 22 of 22, page 103 of
 103), and on the plug-in's side the stream
 test 24 of 24, the map scale test 13 of 13 and the background limit test 13 of 13.
+
+Recorded result, 27 Dec 2026, same cloud session, page and helper 0.4.0 (whole room):
+maths 45 of 45, helper 23 of 23, helper self test 5 of 5 (new: every file the page loads
+is in the package), page 147 of 147. The plug-in is unchanged.
 
 What the tests prove:
 
@@ -366,7 +440,8 @@ up by the page, no helper; `?demo=20,10` fixes it at 20 deg left, 10 deg up), `?
 
 - Registration is redone each time see-through mode starts. Saving it between sessions
   (anchors) comes later.
-- One flat vertical wall only. Floor, ceiling and other walls come with the full viewer (6b).
+- Whole room (0.4.0): walls, floor and ceiling from the headset's scan. Not yet tried on
+  a headset. No account is taken of what the mic can and cannot see. See "The whole room".
 - The background limit lives in the page, not the plug-in, and has only been tried on
   made-up sound fields. Levels are relative, not dB SPL. See the section above.
 - With a plug-in older than 0.3.0, or if the background step is skipped, the map is the
@@ -374,7 +449,7 @@ up by the page, no helper; `?demo=20,10` fixes it at 20 deg left, 10 deg up), `?
 - The averaging of levels in the page (0.25 s) adds to the lag. Judge the 200 ms lag gate
   with `?smooth=0`, or count the averaging in.
 - The plug-in window must be open for maps to be sent.
-- Colours on the wall run blue, green, yellow, red from low to high, with only the upper
+- Colours run blue, green, yellow, red from low to high, with only the upper
   part of the range drawn. The plug-in's own window uses a different colour scale
   (yellow is high) and a logarithmic step before colouring, so the two pictures do not
   look the same, although they come from the same numbers.

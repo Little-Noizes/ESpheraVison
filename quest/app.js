@@ -1,9 +1,13 @@
 /*
- * ESpheraVision, Quest see-through viewer. Roadmap Phase 6a, and Phase 2a for the background.
+ * ESpheraVision, Quest see-through viewer. Roadmap Phase 6a, Phase 2a for the background, and
+ * Phase 6b for the whole room.
  *   Step 1: registration test (fixed test spots on the wall).
  *   Step 2: live map (the plug-in's map drawn on the wall).
  *   Phase 2a: background limit. The page listens to the room for 10 seconds with the test
  *             sound off, then draws only sound that is above that background.
+ *   Phase 6b: whole room. The map is drawn on every wall, the floor and the ceiling, taken
+ *             from the headset's own scan of the room, and on a dome round the mic wherever
+ *             no surface is known. Up to 0.3 it was drawn on the one wall taken by touch.
  *
  * What this page does
  *   1. Opens the Quest browser's see-through mode (WebXR "immersive-ar"). The page only
@@ -20,6 +24,15 @@
  *      heard. Afterwards a direction is drawn only if it is louder than the loudest background
  *      there plus 3 dB, and what is drawn is the level less the average background. Needs
  *      plug-in 0.3.0 or later, which sends the scale of its map (stream.js, Background).
+ *   6. Whole room (live map only). The page asks the headset for its scan of the room (WebXR
+ *      "plane-detection": on the Quest, the walls, floor and ceiling from Space Setup). Each
+ *      becomes a surface (room.js) with the same map drawn on it. The hotspot is put where the
+ *      loudest direction first meets a surface, and a thin beam runs from the mic to it, so a
+ *      loudspeaker standing clear of the walls is seen to be on the line. With no scan, the map
+ *      is on the wall taken by touch and on the floor, out to 3 m from the mic, and on a dome of
+ *      that radius for every other direction. The three join up with no step (room.js,
+ *      knownSurfaces). The mic only knows direction, not distance: the surfaces are what give
+ *      the spot a place.
  *
  * Controls
  *   The dot   = the measuring point: right index fingertip, or the front of the right
@@ -51,17 +64,26 @@
  *   ?gate=3     background: decibels a direction must be above its loudest background to be drawn
  *   ?smooth=0.25 background: seconds of averaging of the levels before they are compared
  *               (0 = none). It adds that much lag to the picture.
+ *   ?room=0     live map: do not use the headset's scan of the room
+ *   ?dome=0     live map: no dome where no surface is known (with ?room=0 as well: the map is
+ *               on the front wall only, as it was up to 0.3)
+ *   ?domer=3    radius of the dome in metres. It is made bigger by itself if the mic is more
+ *               than two thirds of this from the front wall or the floor.
+ *   ?beam=0     live map: no beam from the mic to the hotspot
+ *   ?simroom    with ?sim: the preview has a made-up scan of a room 4.4 m x 4 m x 2.6 m
  *   ?sim        preview with made-up points, no headset needed
  *   ?demo       live map with a made-up moving hotspot, no helper needed (?demo=20,10 fixes it
  *               at azimuth 20 deg left, elevation 10 deg up)
  *   ?test       start with the registration test even when the helper is there
  */
 import * as THREE from './vendor/three/three.module.min.js';
-import { register, testSpots, checkPoint, stablePoint, direction, hitWall, wallCoords, projectToWall, azEl, landsOnWall, panelTarget, angleSeen, panelStep } from './geometry.js';
+import { register, testSpots, checkPoint, stablePoint, direction, wallCoords, projectToWall, azEl, panelTarget, angleSeen, panelStep } from './geometry.js';
+import { surfaceFromPlane, usablePlane, wallSurface, knownSurfaces, domeCuts, boxRoom, surfaceCorners, firstHit, domeHit, roomSurfaces,
+  describeSurfaces, scanChanged, coverage, flatBasis, whereWords, distanceToRay } from './room.js';
 import { parseMessage, findPeak, angleBetween, ClockSync, median, MAP_MODES, mapLevels, encodeLevels, smoothLevels, Background, gateLevels, demoLevels, LEVEL_MODES, LOG_MODES } from './stream.js';
 
-const VERSION = '0.3.1';
-const BUILD = '26 Dec 2026';
+const VERSION = '0.4.0';
+const BUILD = '27 Dec 2026';
 
 const query = new URLSearchParams(location.search);
 const numParam = (k, d) => { const v = parseFloat(query.get(k)); return Number.isFinite(v) ? v : d; };
@@ -91,6 +113,14 @@ const SMOOTH_S = Math.min(3, Math.max(0, numParam('smooth', 0.25)));
 const STALL_MS = 6000;           // nothing at all from the helper for this long: the connection is dead, start afresh
 const LISTEN_LEAD_MS = 1000;     // listening starts this long after the pinch, so the pinch itself, and the tail
                                  // of a test sound that has only just been switched off, are not in it
+const ROOM = query.get('room') !== '0';              // draw on the surfaces from the headset's scan of the room
+const DOME = query.get('dome') !== '0';              // where no surface is known, draw on a dome round the mic
+const DOME_R = Math.min(8, Math.max(1, numParam('domer', 3)));
+const BEAM = query.get('beam') !== '0';              // a thin line from the mic to the hotspot
+const ROOM_WAIT_MS = 3000;       // how long to wait for the headset's scan of the room before carrying on without it
+const FULL_COVER = 0.995;        // this share of all directions meeting a surface counts as a closed room
+const NEAR_SURFACE = 0.3;        // a touched point this close to the surface the hotspot is on is taken to be on it, metres
+const ROOM_STEPS = ['roomCheck', 'roomAsk', 'roomWait'];
 const TOUCH_STEPS = ['micTop', 'wallAhead', 'wallSecond'];
 const OTHER = PROBE === 'right' ? 'left' : 'right';
 const WALL_HALF_WIDTH = 2.5, WALL_TOP = 3.0;
@@ -99,6 +129,7 @@ const DOT_MOVING = 0x00e5ff, DOT_READY = 0x35d07f;
 
 const $ = (id) => document.getElementById(id);
 const V = (a) => new THREE.Vector3(a[0], a[1], a[2]);
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const fmt = (x, n = 2) => (Number.isFinite(x) ? x.toFixed(n) : 'n/a');
 const pageNow = () => performance.timeOrigin + performance.now();
 
@@ -106,7 +137,7 @@ const pageNow = () => performance.timeOrigin + performance.now();
 
 let renderer, scene, camera;
 let runMode = 'test';          // test | live : what the session shows after registration
-let state = 'idle';            // idle | micTop | wallAhead | wallSecond | show | bgReady | bgListen | live
+let state = 'idle';            // idle | roomCheck | roomAsk | roomWait | micTop | wallAhead | wallSecond | show | bgReady | bgListen | live
 let pts = {};                  // touched points, plain [x, y, z]
 let reg = null;                // result of geometry.register
 let spots = [];                // result of geometry.testSpots
@@ -159,15 +190,36 @@ const bg = {
   why: '',             // why there is no background step: '' | 'no-levels'
 };
 /* the page's own made-up map (?demo) */
-const demo = { on: true, db: 20, fan: null };
+const demo = { on: true, db: 20, fan: null, at: null };      // at: { az, el } fixes the made-up source there
 
 /* what is drawn for the live map */
 const live = {
   tex: null, texData: null, texW: 0, texH: 0, materials: [],
-  wallMesh: null, globe: null, marker: null,
-  peak: null,          // hotspot on the wall: { az, el, value, p, x, h }
+  globe: null, marker: null, beam: null,
+  peak: null,          // hotspot on a surface: { az, el, value, p, n, where, front, x, h, range }
   peakAll: null,       // loudest direction anywhere: { az, el, value }
-  history: [],         // recent hotspots on the wall, { t, d: [x, y, z] unit vector in the world }
+  history: [],         // recent hotspots, { t, d: [x, y, z] unit vector in the world }
+};
+
+/* the surfaces of the room (roadmap Phase 6b, room.js) */
+const room = {
+  feature: false,      // this session was given the headset's scan of the room (WebXR plane detection)
+  canCapture: false,   // the headset can be asked, from here, to scan the room
+  asked: false,        // it has been asked in this session (it can be asked once)
+  t0: 0,               // when the wait for the scan started
+  lastRead: -1e9,      // when the scan was last read
+  seen: 0,             // planes of any kind in the scan, furniture included
+  labels: '',          // what the headset called them, with counts: "wall 4, floor 1, table 2". For the results
+  scanned: [],         // room.js surfaces from the scan: walls, floor, ceiling
+  surfaces: [],        // what the map is drawn on: the scan, and the wall taken by touch unless the scan has it
+  meshes: [],          // one mesh for each surface
+  dome: null,          // the dome mesh, when some directions meet no surface
+  reach: 0,            // radius of the dome, metres. The touched wall and the known floor count out to here
+  mask: null, maskData: null,   // which directions meet a scanned surface: the dome is not drawn there
+  share: 0,            // share of all directions from the mic that meet a surface, 0..1
+  wallKept: true,      // the wall taken by touch is drawn on (the scan has no wall there)
+  note: '',            // why there is no scan, for the results text
+  fake: null,          // a made-up scan: the preview (?simroom) and the tests
 };
 
 /* ------------------------------------------------------------ page set-up */
@@ -274,7 +326,18 @@ function probePosition(out) {
 // How long the dot must have stayed put to count as still: 150 ms, or three frames if the
 // headset is drawing slowly. With too few frames inside the time, stillness could never be seen
 // and every press would be refused as "moving".
-const stillWindow = () => Math.min(450, Math.max(150, 3 * frameMs));
+// The frame time used is that of the dot's last few positions, not the running average: the
+// average stays high for a while after a spell of heavy drawing (the live map on the whole room),
+// and the first point taken after it was then refused (GitHub run 51960130223, 0.4.0).
+function probeGap() {
+  const n = probeBuf.length;
+  if (n < 4) return frameMs;
+  const gaps = [];
+  for (let k = Math.max(1, n - 5); k < n; k++) gaps.push(probeBuf[k].t - probeBuf[k - 1].t);
+  gaps.sort((a, b) => a - b);
+  return gaps[gaps.length >> 1];
+}
+const stillWindow = () => Math.min(450, Math.max(150, 3 * probeGap()));
 
 function trackProbe(now) {
   const kind = probePosition(tmpA);
@@ -292,7 +355,7 @@ function trackProbe(now) {
   // Once green it stays green until the dot has moved 6 mm from where it settled, so one slow
   // frame (which leaves too few positions to judge by) does not flick it back to blue.
   const sp = kind ? stablePoint(probeBuf, now, { skip: 0, maxAge: 400 + stillWindow(), window: stillWindow() }) : null;
-  if (sp && sp.still && sp.age <= Math.max(60, 1.5 * frameMs)) lastStill = { t: now, p: sp.p };
+  if (sp && sp.still && sp.age <= Math.max(60, 1.5 * probeGap())) lastStill = { t: now, p: sp.p };
   const ready = !!(kind && lastStill && now - lastStill.t <= 400
     && Math.hypot(tmpA.x - lastStill.p[0], tmpA.y - lastStill.p[1], tmpA.z - lastStill.p[2]) <= 0.006);
   if (!ready && lastStill && now - lastStill.t > 400) lastStill = null;
@@ -337,6 +400,9 @@ function onSelectEnd(i) {
   press = null;
   panelDirty = true;
   const act = holdAction(held);
+  if (act === 'noscan') { leaveRoomStep('skipped'); return; }
+  if (state === 'roomAsk') { startRoomCapture(); return; }     // any quick pinch or trigger: no point is being taken
+  if (ROOM_STEPS.includes(state)) return;
   if (act === 'restart') { restart(); return; }
   if (act === 'skip') { leaveBackgroundStep(); return; }
   if (act === 'stop') { bg.data = bg.set ? bg.data : null; state = 'bgReady'; message = 'Listening stopped.'; syncMapShown(); return; }
@@ -359,6 +425,7 @@ function onSelectEnd(i) {
 // What letting go of a held press does, by how long it has been held. null = an ordinary press.
 function holdAction(held) {
   if (held < HOLD_MS) return null;
+  if (ROOM_STEPS.includes(state)) return 'noscan';
   const long = held >= 2 * HOLD_MS;
   if (runMode === 'live' && reg) {
     if (state === 'bgReady') return long ? 'restart' : 'skip';
@@ -372,6 +439,7 @@ const HOLD_WORDS = {
   skip: () => (bg.set ? 'keep the background you have' : 'carry on without a background'),
   stop: () => 'stop listening',
   background: () => 'listen to the background again',
+  noscan: () => 'carry on without a scan of the room',
 };
 
 const usingController = () => probeKind.includes('controller');
@@ -415,11 +483,11 @@ function confirm(p, still = true) {
     saveResults();
   } else if (state === 'live') {
     const c = liveCheck(p);
-    if (!c) { message = 'No hotspot on this wall just now. Try again when the map shows one.'; }
+    if (!c) { message = 'No hotspot just now. Try again when the map shows one.'; }
     else {
       c.probe = probeKind;
       liveChecks.push(c);
-      addCheckMarker(c.point, `${liveChecks.length}: ${fmt(c.d * 100, 0)} cm, ${fmt(c.deg, 1)} deg`, c.pass);
+      addCheckMarker(c.point, `${liveChecks.length}: ${fmt(c.d * 100, 0)} cm, ${fmt(c.deg, 1)} deg`, c.pass, c.n);
       saveResults();
     }
   }
@@ -441,7 +509,8 @@ function restart() {
   pts = {}; reg = null; spots = []; checks = []; liveChecks = []; message = '';
   live.peak = null; live.history.length = 0;
   clearGroup(markers); clearGroup(wallGroup);
-  live.wallMesh = null; live.globe = null; live.marker = null; live.materials.length = 0;
+  live.globe = null; live.marker = null; live.beam = null; live.materials.length = 0;
+  room.meshes.length = 0; room.dome = null; room.surfaces = []; room.share = 0; room.wallKept = true;   // the scan itself is kept
   moving = 0; flash = null;
   bg.data = null; bg.set = false; bg.info = null; bg.gate = null; bg.skipped = false; bg.why = '';
   state = 'micTop';
@@ -517,6 +586,12 @@ function wallQuaternion() {
   return new THREE.Quaternion().setFromRotationMatrix(m);
 }
 
+// The same for any surface: n is its normal, pointing out of it at the viewer.
+function surfaceQuaternion(n) {
+  const b = flatBasis(n, reg.f);
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(V(b.x), V(b.y), V(b.z)));
+}
+
 const white = () => new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide });
 
 // faint 0.5 m grid on the wall, floor to 2.5 m, 2.5 m either side of the straight-ahead point
@@ -575,10 +650,10 @@ function buildWall() {
   addMicBall();
 }
 
-function addCheckMarker(point, label, pass) {
+function addCheckMarker(point, label, pass, n = reg.wall.n) {
   const g = new THREE.Group();
-  g.position.copy(V(point)).addScaledVector(V(reg.wall.n), 0.006);
-  g.quaternion.copy(wallQuaternion());
+  g.position.copy(V(point)).addScaledVector(V(n), 0.006);
+  g.quaternion.copy(surfaceQuaternion(n));
   const col = pass ? 0x35d07f : 0xff4d6d;
   const dot = new THREE.Mesh(new THREE.CircleGeometry(0.008, 24),
     new THREE.MeshBasicMaterial({ color: col, depthWrite: false, side: THREE.DoubleSide }));
@@ -606,6 +681,10 @@ const MAP_FRAGMENT = `
   uniform vec2 uFov;                  // the map's field of view, radians
   uniform vec2 uHalfCell;             // half a map cell, in texture units
   uniform float uFloor, uOpacity, uFull, uHas;
+  uniform sampler2D uMask;            // the dome only: which directions meet a scanned surface (whole sphere, 1 degree cells)
+  uniform float uDome;                // 1 = use uMask
+  uniform float uReach;               // above 0: this surface is drawn only within this distance of the mic
+  uniform vec4 uCut0, uCut1;          // the dome only: planes it stops at (xyz = normal on the mic's side, w = offset). Zero = none
   varying vec3 vWorld;
   vec3 ramp(float s) {                // low to high: blue, green, yellow, red
     vec3 c0 = vec3(0.0, 0.70, 1.0), c1 = vec3(0.10, 0.95, 0.30), c2 = vec3(1.0, 0.92, 0.0), c3 = vec3(1.0, 0.10, 0.0);
@@ -616,9 +695,13 @@ const MAP_FRAGMENT = `
   void main() {
     if (uHas < 0.5) discard;
     vec3 v = vWorld - uMic;
+    if (uReach > 0.0 && length(v) > uReach) discard;
+    if (dot(uCut0.xyz, vWorld) + uCut0.w < 0.0 || dot(uCut1.xyz, vWorld) + uCut1.w < 0.0) discard;
     float fwd = dot(v, uF), lft = dot(v, uL), up = dot(v, uU);
     float az = atan(lft, fwd);
     float el = atan(up, length(vec2(fwd, lft)));
+    // the dome fills in only where no surface is known: elsewhere the surface itself is drawn on
+    if (uDome > 0.5 && texture2D(uMask, vec2((az + 3.14159265) / 6.2831853, (el + 1.57079633) / 3.14159265)).r > 0.5) discard;
     vec2 uv = vec2((az + 0.5 * uFov.x) / uFov.x, (el + 0.5 * uFov.y) / uFov.y);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
     float val = texture2D(uMap, uv + uHalfCell).r;
@@ -642,17 +725,23 @@ function ensureMapTexture(w, h) {
   for (const m of live.materials) { m.uniforms.uMap.value = live.tex; m.uniforms.uHalfCell.value.set(0.5 / w, 0.5 / h); }
 }
 
-function mapMaterial(full, opacity) {
+// opts: reach (metres), mask (the dome: keep off the scanned surfaces), cuts (the dome: planes it stops at)
+function mapMaterial(full, opacity, opts = {}) {
   if (!live.tex) ensureMapTexture(200, 100);
+  const fov = stream.map ? [stream.map.hfov * Math.PI / 180, stream.map.vfov * Math.PI / 180] : [2 * Math.PI, Math.PI];
   const m = new THREE.ShaderMaterial({
     vertexShader: MAP_VERTEX, fragmentShader: MAP_FRAGMENT,
     transparent: true, depthWrite: false, side: THREE.DoubleSide,
     uniforms: {
       uMap: { value: live.tex },
       uMic: { value: V(reg.mic) }, uF: { value: V(reg.f) }, uL: { value: V(reg.left) }, uU: { value: V(reg.up) },
-      uFov: { value: new THREE.Vector2(2 * Math.PI, Math.PI) },
+      uFov: { value: new THREE.Vector2(fov[0], fov[1]) },
       uHalfCell: { value: new THREE.Vector2(0.5 / live.texW, 0.5 / live.texH) },
       uFloor: { value: FLOOR }, uOpacity: { value: opacity }, uFull: { value: full ? 1 : 0 }, uHas: { value: 0 },
+      uMask: { value: opts.mask ? room.mask : null }, uDome: { value: opts.mask ? 1 : 0 },
+      uReach: { value: opts.reach || 0 },
+      uCut0: { value: new THREE.Vector4(...((opts.cuts && opts.cuts[0]) || [0, 0, 0, 0])) },
+      uCut1: { value: new THREE.Vector4(...((opts.cuts && opts.cuts[1]) || [0, 0, 0, 0])) },
     },
   });
   live.materials.push(m);
@@ -662,15 +751,11 @@ function mapMaterial(full, opacity) {
 function buildLive() {
   clearGroup(wallGroup);
   live.materials.length = 0;
+  room.meshes.length = 0; room.dome = null;       // they were in the group just cleared
   const quat = wallQuaternion();
-  const n = V(reg.wall.n);
   addWallGrid();
 
-  // the wall: 5 m wide, floor to 3 m, a few millimetres proud of the real wall
-  const centre = V(reg.wall.p); centre.y = WALL_TOP / 2; centre.addScaledVector(n, 0.003);
-  live.wallMesh = new THREE.Mesh(new THREE.PlaneGeometry(2 * WALL_HALF_WIDTH, WALL_TOP), mapMaterial(false, ALPHA));
-  live.wallMesh.position.copy(centre); live.wallMesh.quaternion.copy(quat); live.wallMesh.renderOrder = 1;
-  wallGroup.add(live.wallMesh);
+  // the surfaces the map is drawn on are made in buildRoom, at the end
 
   // a small globe round the mic showing the whole map, so a hotspot that is not on this wall can be seen
   if (GLOBE) {
@@ -688,14 +773,197 @@ function buildLive() {
   const vbar = new THREE.Mesh(new THREE.PlaneGeometry(0.004, 0.16), white()); vbar.renderOrder = 2; live.marker.add(vbar);
   live.marker.visible = false;
   wallGroup.add(live.marker);
+
+  // the beam: a thin line from the mic to the hotspot. The mic knows the direction of a sound, not
+  // how far away it is. A loudspeaker standing clear of the walls is somewhere on this line.
+  if (BEAM) {
+    live.beam = new THREE.Mesh(new THREE.CylinderGeometry(0.0025, 0.0025, 1, 8, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false }));
+    live.beam.renderOrder = 2; live.beam.visible = false;
+    wallGroup.add(live.beam);
+  }
   addMicBall();
+  buildRoom();
+}
+
+/* ------------------------------------------------------- the whole room */
+
+function dropMapMesh(mesh) {
+  wallGroup.remove(mesh);
+  mesh.geometry.dispose();
+  const i = live.materials.indexOf(mesh.material);
+  if (i >= 0) live.materials.splice(i, 1);
+  mesh.material.dispose();
+}
+
+// One surface as a mesh with the map drawn on it, a few millimetres proud on the mic's side.
+function surfaceMesh(s) {
+  const lift = dot3(s.n, [reg.mic[0] - s.o[0], reg.mic[1] - s.o[1], reg.mic[2] - s.o[2]]) >= 0 ? 0.003 : -0.003;
+  const pos = [];
+  for (const c of surfaceCorners(s)) pos.push(c[0] + s.n[0] * lift, c[1] + s.n[1] * lift, c[2] + s.n[2] * lift);
+  const tris = THREE.ShapeUtils.triangulateShape(s.poly.map(([a, b]) => new THREE.Vector2(a, b)), []);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(tris.flat());
+  const mesh = new THREE.Mesh(g, mapMaterial(false, ALPHA, { reach: s.reach || 0 }));
+  mesh.renderOrder = 1;
+  return mesh;
+}
+
+// Work out what the map is drawn on, and make it. Called after the three points, and again
+// whenever the headset's scan of the room changes.
+function buildRoom() {
+  if (!reg || !live.marker) return;
+  for (const m of room.meshes) dropMapMesh(m);
+  room.meshes.length = 0;
+  if (room.dome) { dropMapMesh(room.dome); room.dome = null; }
+
+  // What is known without a scan. With the dome: the touched wall and the floor, each out to the
+  // dome's radius, so that the three join up. Without: the touched wall, 5 m by 3 m, as up to 0.3.
+  room.reach = DOME ? Math.max(DOME_R, 1.5 * Math.max(reg.dist, reg.mic[1])) : 0;
+  const known = DOME ? knownSurfaces(reg, room.reach) : [wallSurface(reg, WALL_HALF_WIDTH, WALL_TOP)];
+  const scanned = ROOM ? room.scanned : [];
+  room.surfaces = roomSurfaces(scanned, known, reg.mic);
+  room.wallKept = room.surfaces.some((s) => s.registered);
+  for (const s of room.surfaces) { const m = surfaceMesh(s); room.meshes.push(m); wallGroup.add(m); }
+
+  // Which directions from the mic meet a surface? A quick count is enough to tell a closed room.
+  const toWorld = (az, el) => direction(reg, az, el);
+  room.share = coverage(reg.mic, toWorld, room.surfaces, { step: 4 }).share;
+  if (DOME && room.share < FULL_COVER) {
+    // The dome stops at the touched wall and the known floor (exact: planes), and keeps off the
+    // scanned surfaces (a list of which directions meet one, to 1 degree).
+    const scannedIn = room.surfaces.filter((s) => !s.reach);
+    if (scannedIn.length) {
+      const c = coverage(reg.mic, toWorld, scannedIn);
+      if (!room.maskData) {
+        room.maskData = new Uint8Array(360 * 180 * 4);
+        room.mask = new THREE.DataTexture(room.maskData, 360, 180, THREE.RGBAFormat, THREE.UnsignedByteType);
+        room.mask.wrapS = THREE.RepeatWrapping; room.mask.wrapT = THREE.ClampToEdgeWrapping;
+        room.mask.magFilter = room.mask.minFilter = THREE.LinearFilter; room.mask.generateMipmaps = false;
+      }
+      for (let i = 0, j = 0; i < c.mask.length; i++, j += 4) { room.maskData[j] = room.maskData[j + 1] = room.maskData[j + 2] = c.mask[i]; room.maskData[j + 3] = 255; }
+      room.mask.needsUpdate = true;
+    }
+    room.dome = new THREE.Mesh(new THREE.SphereGeometry(room.reach, 64, 32),
+      mapMaterial(false, ALPHA, { mask: scannedIn.length > 0, cuts: domeCuts(reg.mic, room.surfaces) }));
+    room.dome.position.copy(V(reg.mic)); room.dome.renderOrder = 1;
+    wallGroup.add(room.dome);
+  }
+  live.peak = null; live.history.length = 0;
+  syncMapShown();
+}
+
+// Where the map direction `dir` (unit, in the world) is drawn: the first surface it meets, or the dome.
+function roomHit(dir) {
+  return firstHit(reg.mic, dir, room.surfaces) || (room.dome ? domeHit(reg.mic, dir, room.reach) : null);
+}
+
+// Read the headset's scan of the room. Every half second is enough: a room does not move.
+function readRoom(xrFrame, now) {
+  if (!room.feature && !room.fake) return;
+  if (now - room.lastRead < (ROOM_STEPS.includes(state) ? 100 : 500)) return;
+  room.lastRead = now;
+  const list = [];
+  const names = {};
+  let seen = 0;
+  if (room.fake) {
+    for (const s of room.fake) { seen++; names[s.label] = (names[s.label] || 0) + 1; list.push(s); }
+  } else {
+    const planes = xrFrame ? xrFrame.detectedPlanes : null;
+    if (!planes) { if (xrFrame) { room.feature = false; room.note = 'this browser gives no room scan'; } return; }
+    const ref = renderer.xr.getReferenceSpace();
+    for (const plane of planes) {
+      seen++;
+      const name = String(plane.semanticLabel || 'no label');
+      names[name] = (names[name] || 0) + 1;
+      const pose = ref ? xrFrame.getPose(plane.planeSpace, ref) : null;
+      if (!pose) continue;
+      const s = surfaceFromPlane(pose.transform.matrix, plane.polygon, plane.semanticLabel);
+      const label = usablePlane(s, reg ? reg.mic[1] : 1.5);
+      if (!label) continue;
+      s.label = label;
+      list.push(s);
+    }
+  }
+  room.seen = seen;
+  room.labels = Object.keys(names).sort().map((k) => `${k} ${names[k]}`).join(', ');
+  if (!scanChanged(room.scanned, list)) return;
+  room.scanned = list;
+  if (reg && runMode === 'live' && live.marker) {
+    buildRoom();
+    if (stream.map) onMap(stream.map, false);
+    saveResults();
+  }
+  panelDirty = true;
+}
+
+// The room steps, before the three points. Only when the headset gave this session its room scan.
+function leaveRoomStep(why) {
+  if (!ROOM_STEPS.includes(state)) return;
+  state = 'micTop';
+  if (why === 'found') { room.note = ''; showFlash(`Room scan: ${describeSurfaces(room.scanned)}`); }
+  else {
+    if (why === 'skipped') room.note = 'step skipped';
+    else if (why === 'none') room.note = room.seen ? 'the scan has no walls, floor or ceiling' : 'the headset has no scan of this room';
+    showFlash(DOME ? 'No room scan: front wall, floor, dome' : 'No room scan: front wall only', false);
+  }
+  panelDirty = true;
+}
+
+function startRoomCapture() {
+  const session = renderer.xr.getSession();
+  room.asked = true;
+  state = 'roomWait'; message = '';
+  const failed = (err) => {
+    if (state !== 'roomWait') return;
+    leaveRoomStep('none');
+    message = `The headset did not start a room scan${err && err.message ? ` (${err.message})` : ''}. Carrying on without one.`;
+  };
+  try {
+    const p = session.initiateRoomCapture();
+    if (p && p.catch) p.catch(failed);
+  } catch (err) { failed(err); }
+  panelDirty = true;
+}
+
+function roomStep(now) {
+  if (!ROOM_STEPS.includes(state)) return;
+  if (room.scanned.length) { leaveRoomStep('found'); return; }
+  if (!room.feature && !room.fake) { leaveRoomStep('off'); return; }       // the browser turned out to give no scan
+  if (state === 'roomCheck' && now - room.t0 > ROOM_WAIT_MS) {
+    if (room.canCapture && !room.asked) { state = 'roomAsk'; panelDirty = true; } else leaveRoomStep('none');
+  }
+}
+
+// What the map is drawn on, in a few words. For the panel and the results.
+function roomLine() {
+  const n = ROOM ? room.scanned.length : 0;
+  if (n) {
+    const extra = [];
+    if (room.wallKept) extra.push('the touched wall');
+    if (room.surfaces.some((s) => s.known)) extra.push('the floor');
+    if (room.dome) extra.push('a dome');
+    return { scan: true, text: `${describeSurfaces(room.scanned)} (headset scan)${extra.length ? ' + ' + extra.join(' + ') : ''}` };
+  }
+  return { scan: false, text: room.dome ? 'front wall, floor and dome (no room scan)' : 'front wall only' };
 }
 
 // The map is on the wall only in the live state: not during the background step.
 function syncMapShown() {
-  const on = state === 'live' && !!stream.map ? 1 : 0;
-  for (const m of live.materials) m.uniforms.uHas.value = on;
+  showMap(state === 'live' && !!stream.map);
   panelDirty = true;
+}
+
+// Switch the map on or off on everything it is drawn on. Off also when there is nothing to draw
+// (every direction at or below the background): the surfaces now cover the whole view, and a
+// surface that is not drawn costs the headset nothing.
+function showMap(on) {
+  const any = on && !(bg.gate && !bg.gate.open);
+  for (const m of live.materials) m.uniforms.uHas.value = on ? 1 : 0;
+  for (const mesh of room.meshes) mesh.visible = any;
+  if (room.dome) room.dome.visible = any;
+  if (live.globe) live.globe.visible = any;
 }
 
 const levelsArriving = () => !!(stream.map && stream.map.scale && !LOG_MODES.has(stream.map.mode));
@@ -794,25 +1062,25 @@ function onMap(map, isNew = true) {
   const d = live.texData, c = drawn.cells;
   for (let i = 0, j = 0; i < c.length; i++, j += 4) { d[j] = d[j + 1] = d[j + 2] = c[i]; d[j + 3] = 255; }
   live.tex.needsUpdate = true;
-  const on = state === 'live' ? 1 : 0;
-  for (const m of live.materials) {
-    m.uniforms.uHas.value = on;
-    m.uniforms.uFov.value.set(map.hfov * Math.PI / 180, map.vfov * Math.PI / 180);
-  }
+  for (const m of live.materials) m.uniforms.uFov.value.set(map.hfov * Math.PI / 180, map.vfov * Math.PI / 180);
+  showMap(state === 'live');
 
   // hotspot
   if (reg && state === 'live') {
     const all = findPeak(drawn);
     live.peakAll = all;
-    const onWall = findPeak(drawn, { accept: (az, el) => landsOnWall(reg, az, el, { halfWidth: WALL_HALF_WIDTH, top: WALL_TOP }) });
-    // "on this wall" only counts if it is the loudest direction, or close to it
-    if (onWall && all && onWall.value >= 0.9 * all.value) {
-      const dir = direction(reg, onWall.az, onWall.el);
+    // With a closed room or the dome every direction has somewhere to be drawn. Otherwise only
+    // the directions that meet a surface count.
+    const everywhere = !!room.dome || room.share >= FULL_COVER;
+    const onRoom = everywhere ? all : findPeak(drawn, { accept: (az, el) => !!firstHit(reg.mic, direction(reg, az, el), room.surfaces) });
+    // "on a surface" only counts if it is the loudest direction, or close to it
+    if (onRoom && all && onRoom.value >= 0.9 * all.value) {
+      const dir = direction(reg, onRoom.az, onRoom.el);
       live.history.push({ t: now, d: dir });
     }
     while (live.history.length && now - live.history[0].t > 1000) live.history.shift();
     live.peak = smoothedPeak(now, 700);
-    if (live.peak && onWall) live.peak.value = onWall.value;
+    if (live.peak && onRoom) live.peak.value = onRoom.value;
     // nothing above the background: no hotspot, at once (not after the 0.7 s average runs out)
     if (bg.gate && !bg.gate.open) { live.peak = null; live.peakAll = null; live.history.length = 0; }
   } else if (state !== 'live') {
@@ -828,7 +1096,7 @@ function overBackgroundDb() {
   return Number.isFinite(bg.gate.over) ? 10 * Math.log10(bg.gate.over) : null;
 }
 
-// Average of the recent hotspot directions, as a point on the wall.
+// Average of the recent hotspot directions, as a point on the surface it meets.
 function smoothedPeak(now, spanMs) {
   let x = 0, y = 0, z = 0, n = 0;
   for (const h of live.history) if (now - h.t <= spanMs) { x += h.d[0]; y += h.d[1]; z += h.d[2]; n++; }
@@ -836,10 +1104,13 @@ function smoothedPeak(now, spanMs) {
   const l = Math.hypot(x, y, z);
   if (l < 1e-9) return null;
   const dir = [x / l, y / l, z / l];
-  const p = hitWall(reg, dir);
-  if (!p) return null;
+  const hit = roomHit(dir);
+  if (!hit) return null;
+  const p = hit.p;
   const ae = azEl(reg, p), wc = wallCoords(reg, p);
-  return { az: ae.az, el: ae.el, p, x: wc.x, h: wc.h, range: Math.hypot(p[0] - reg.mic[0], p[1] - reg.mic[1], p[2] - reg.mic[2]), n };
+  // on the front wall (the one taken by touch, or the scanned wall in the same place) the tape coordinates hold
+  const front = hit.label !== 'dome' && Math.abs(dot3(hit.n, reg.wall.n)) > 0.9 && Math.abs(projectToWall(reg, p).off) <= NEAR_SURFACE;
+  return { az: ae.az, el: ae.el, p, n: hit.n, dir, where: hit.label, front, x: wc.x, h: p[1], range: hit.t, count: n };
 }
 
 function updateLiveMarker() {
@@ -847,21 +1118,43 @@ function updateLiveMarker() {
   const stale = performance.now() - stream.lastArrive > 1500;
   const pk = (stale || state !== 'live') ? null : live.peak;
   live.marker.visible = !!pk;
+  if (live.beam) live.beam.visible = !!pk;
   if (!pk) return;
-  live.marker.position.copy(V(pk.p)).addScaledVector(V(reg.wall.n), 0.005);
+  live.marker.position.copy(V(pk.p)).addScaledVector(V(pk.n), 0.005);
+  live.marker.quaternion.copy(surfaceQuaternion(pk.n));
   const r = pk.range * Math.tan(PASS_DEG * Math.PI / 180);
   for (const o of live.marker.children) if (o.userData.ring) o.scale.setScalar(r);
+  if (live.beam) {
+    // from the surface of the mic to the hotspot
+    const a = V(reg.mic).addScaledVector(V(pk.dir), MIC_RADIUS), b = V(pk.p);
+    live.beam.position.copy(a).add(b).multiplyScalar(0.5);
+    live.beam.scale.set(1, Math.max(0.001, a.distanceTo(b)), 1);
+    live.beam.quaternion.setFromUnitVectors(tmpB.set(0, 1, 0), tmpC.copy(V(pk.dir)));
+  }
 }
 
 // Touched point against the hotspot (average over the last second).
+// The angle is the one that counts: the angle at the mic between the touched point and the hotspot.
+// The distance is given two ways. A point on the surface the hotspot is drawn on (within 30 cm of
+// it): the distance along that surface, as before 0.4. A point clear of every surface, such as a
+// loudspeaker on a stand: how far the point is from the line from the mic to the hotspot.
 function liveCheck(p) {
   const pk = smoothedPeak(performance.now(), 1000);
   if (!pk || performance.now() - stream.lastArrive > 1500) return null;
-  const { point, off } = projectToWall(reg, p);
+  const off = dot3([p[0] - pk.p[0], p[1] - pk.p[1], p[2] - pk.p[2]], pk.n);       // positive on the mic side
+  const near = pk.where !== 'dome' && Math.abs(off) <= NEAR_SURFACE;
+  const point = near ? [p[0] - pk.n[0] * off, p[1] - pk.n[1] * off, p[2] - pk.n[2] * off] : [p[0], p[1], p[2]];
   const ae = azEl(reg, point);
-  const d = Math.hypot(point[0] - pk.p[0], point[1] - pk.p[1], point[2] - pk.p[2]);
   const deg = angleBetween(ae.az, ae.el, pk.az, pk.el);
-  return { point, off, d, deg, pass: deg <= PASS_DEG, az: ae.az, el: ae.el, peakAz: pk.az, peakEl: pk.el, peakX: pk.x, peakH: pk.h, overDb: overBackgroundDb(), ...wallCoords(reg, point) };
+  const d = near ? Math.hypot(point[0] - pk.p[0], point[1] - pk.p[1], point[2] - pk.p[2]) : distanceToRay(reg.mic, pk.dir, point);
+  const toMic = [reg.mic[0] - point[0], reg.mic[1] - point[1], reg.mic[2] - point[2]];
+  const range = Math.hypot(toMic[0], toMic[1], toMic[2]);
+  return {
+    point, off, d, deg, pass: deg <= PASS_DEG, near, az: ae.az, el: ae.el, range,
+    n: near ? pk.n : (range > 1e-6 ? [toMic[0] / range, toMic[1] / range, toMic[2] / range] : pk.n),
+    where: pk.where, front: pk.front, peakAz: pk.az, peakEl: pk.el, peakX: pk.x, peakH: pk.h, peakRange: pk.range,
+    overDb: overBackgroundDb(), x: wallCoords(reg, point).x, h: point[1],
+  };
 }
 
 /* ---------------------------------------------------------- map stream */
@@ -960,12 +1253,13 @@ function scheduleReconnect() {
 // ?demo: the page makes its own map, so the live view can be tried with no helper and no plug-in.
 function startDemoMap() {
   if (stream.demoTimer) return;
+  if (DEMO_FIXED && !demo.at) demo.at = { az: DEMO_FIXED.az, el: DEMO_FIXED.el };
   const t0 = performance.now();
   let frame = 0;
   const tick = () => {
     const t = (performance.now() - t0) / 1000;
-    const az = DEMO_FIXED ? DEMO_FIXED.az : 25 * Math.sin(2 * Math.PI * t / 16);
-    const el = DEMO_FIXED ? DEMO_FIXED.el : 5;
+    const az = demo.at ? demo.at.az : 25 * Math.sin(2 * Math.PI * t / 16);
+    const el = demo.at ? demo.at.el : 5;
     // An even background that wanders a little, plus one source. The source keeps quiet during
     // the background step, as the real test sound should.
     const quiet = !demo.on || state === 'bgReady' || state === 'bgListen';
@@ -1020,6 +1314,14 @@ function stepText() {
   const pressShort = ctl ? `Pull the ${B} trigger once.` : `One quick pinch with your ${B} hand.`;
   const keep = (what) => `Keep the ${ctl ? 'controller' : 'finger'} still until ${what}.`;
   switch (state) {
+    case 'roomCheck': return { title: 'Looking for the room scan', numbered: false, lines: [
+      'Asking the headset for its scan of this room. This takes a few seconds.'] };
+    case 'roomAsk': return { title: 'No scan of this room', numbered: true, lines: [
+      `To scan the room now: ${ctl ? 'pull a trigger once' : 'make one quick pinch'}. The headset takes over for a minute or two. Look round the room as it asks. Then you come back here.`,
+      'To carry on without a scan: hold a pinch for 2 seconds. The map is then drawn on the front wall and the floor, and on a dome round the mic for everything else.'] };
+    case 'roomWait': return { title: 'Scanning the room', numbered: false, lines: [
+      'Follow the headset. When the scan is done you come back here and this carries on by itself.',
+      'Nothing happening? Hold a pinch for 2 seconds to carry on without a scan.'] };
     case 'micTop': return { title: 'Step 1 of 3: top of the mic', numbered: true, lines: [
       `${put} on the very top of the ZYLIA. Keep it there.`, press, keep('this panel shows Step 2')] };
     case 'wallAhead': return { title: 'Step 2 of 3: the wall, straight ahead', numbered: true, lines: [
@@ -1074,7 +1376,7 @@ function skewText() {
 }
 
 const side = (x) => (Math.abs(x) < 0.005 ? 'at C' : `${fmt(Math.abs(x), 2)} m ${x > 0 ? 'right' : 'left'} of C`);
-const dirText = (az, el) => `${fmt(Math.abs(az), 0)} deg ${az >= 0 ? 'left' : 'right'}, ${fmt(Math.abs(el), 0)} deg ${el >= 0 ? 'up' : 'down'}`;
+const dirText = (az, el) => `${Math.abs(az) >= 179.5 ? 'straight behind' : `${fmt(Math.abs(az), 0)} deg ${az >= 0 ? 'left' : 'right'}`}, ${Math.abs(el) < 0.5 ? 'level' : `${fmt(Math.abs(el), 0)} deg ${el >= 0 ? 'up' : 'down'}`}`;
 
 // The line about the background limit in the live state.
 function backgroundLine() {
@@ -1091,9 +1393,15 @@ function backgroundLine() {
 
 function hotspotLine() {
   const pk = live.peak;
-  if (pk) return { ok: true, text: `Hotspot: ${side(pk.x)}, ${fmt(pk.h, 2)} m above floor (${dirText(pk.az, pk.el)}).` };
+  if (pk) {
+    const dir = dirText(pk.az, pk.el);
+    if (pk.front) return { ok: true, text: `Hotspot: ${side(pk.x)}, ${fmt(pk.h, 2)} m above floor (${dir}).` };
+    if (pk.where === 'dome') return { ok: true, text: `Loudest direction: ${dir}, seen from the red dot. No surface is known there, so it is on the dome.` };
+    const flat = pk.where === 'floor' || pk.where === 'ceiling';
+    return { ok: true, text: `Hotspot: on ${whereWords(pk.where, pk.az)}${flat ? '' : `, ${fmt(pk.h, 2)} m above floor`}, ${fmt(pk.range, 1)} m from the mic (${dir}).` };
+  }
   const a = live.peakAll;
-  if (a) return { ok: false, text: `Loudest direction is not on this wall: ${dirText(a.az, a.el)} of the red dot. See the globe on the mic.` };
+  if (a) return { ok: false, text: `Loudest direction is not on a known surface: ${dirText(a.az, a.el)}, seen from the red dot. See the globe on the mic.` };
   return { ok: false, text: 'No hotspot yet.' };
 }
 
@@ -1119,7 +1427,14 @@ function drawPanel(now) {
   const step = stepText();
   g.fillStyle = '#ffffff'; g.font = `700 50px ${FONT}`;
   g.fillText(step.title, 40, 84, W - 80);
-  const big = TOUCH_STEPS.includes(state) || state === 'bgReady';
+  // in the live map: what the map is being drawn on, beside the title
+  if (state === 'live' && reg) {
+    const r = roomLine();
+    const x0 = 40 + g.measureText(step.title).width + 18;   // measured in the title's own font, which is still set
+    g.fillStyle = r.scan ? '#9fe0c0' : '#ffd166'; g.font = `400 27px ${FONT}`;
+    g.fillText(`on: ${r.text}`, x0, 101, W - 40 - x0);
+  }
+  const big = TOUCH_STEPS.includes(state) || state === 'bgReady' || state === 'roomCheck' || state === 'roomWait';
   const px = step.small ? 31 : (big ? 40 : 36), lineH = step.small ? 39 : (big ? 49 : 45);
   g.font = `400 ${px}px ${FONT}`;
   let y = 156;
@@ -1190,12 +1505,12 @@ function drawPanel(now) {
     const first = liveChecks.length - last.length;
     last.forEach((c, k) => {
       g.fillStyle = c.pass ? '#7dffb5' : '#ff9db0';
-      g.fillText(`${first + k + 1}. Hotspot ${fmt(c.d * 100, 0)} cm from the touched point (${fmt(c.deg, 1)} deg)  ${c.pass ? 'PASS' : 'OVER'}`, 40, y, W - 80);
+      g.fillText(`${first + k + 1}. ${c.near ? 'Hotspot' : 'Beam passes'} ${fmt(c.d * 100, 0)} cm from the touched point (${fmt(c.deg, 1)} deg)  ${c.pass ? 'PASS' : 'OVER'}`, 40, y, W - 80);
       y += 38;
     });
     if (!liveChecks.length && y < H - 96) {
       g.fillStyle = '#c8d3dd'; g.font = `400 28px ${FONT}`;
-      g.fillText(`Pass is ${fmt(PASS_DEG, 0)} deg or less: the point sits inside the white ring. Mic to wall ${fmt(reg.dist)} m.`, 40, y, W - 80);
+      g.fillText(`Pass is ${fmt(PASS_DEG, 0)} deg or less: the point sits inside the white ring. Mic to front wall ${fmt(reg.dist)} m.`, 40, y, W - 80);
     }
   }
 
@@ -1223,9 +1538,11 @@ function drawPanel(now) {
     else text = `Let go now: ${HOLD_WORDS[act]()}.`;
     g.fillStyle = '#ffd166';
     g.fillText(text, 40, H - 44, W - 80);
-  } else if (state === 'bgReady' || state === 'bgListen') {
+  } else if (state === 'bgReady' || state === 'bgListen' || ROOM_STEPS.includes(state)) {
     g.fillStyle = '#8fb8d8';
-    g.fillText(state === 'bgReady' ? 'No point is taken in this step: pinch with either hand.' : 'To stop listening, hold a pinch for 2 seconds.', 40, H - 44, W - 80);
+    g.fillText(state === 'bgListen' ? 'To stop listening, hold a pinch for 2 seconds.'
+      : state === 'roomCheck' ? 'To carry on without waiting, hold a pinch for 2 seconds.'
+      : 'No point is taken in this step: pinch with either hand.', 40, H - 44, W - 80);
   } else {
     const d = dotLine();
     g.fillStyle = d.colour;
@@ -1272,7 +1589,7 @@ function updatePanel(dt) {
 
 /* ------------------------------------------------------------ frame loop */
 
-function frame(time) {
+function frame(time, xrFrame) {
   try {
     const now = performance.now();
     const dt = lastFrameT ? Math.min(0.1, (now - lastFrameT) / 1000) : 0.016;
@@ -1284,6 +1601,14 @@ function frame(time) {
       camera.getWorldPosition(tmpA);
       for (const g of markers.children) for (const o of g.children) if (o.userData.billboard) o.lookAt(tmpA);
     }
+    // The room scan is an extra: if reading it ever fails, carry on without it.
+    try { readRoom(xrFrame, now); roomStep(now); } catch (err) {
+      room.feature = false; room.fake = null; room.scanned = []; room.note = `reading the scan failed: ${err && err.message ? err.message : err}`;
+      if (ROOM_STEPS.includes(state)) state = 'micTop';
+      if (reg && runMode === 'live' && live.marker) buildRoom();
+      message = 'The room scan could not be read. Carrying on with the front wall, the floor and the dome.';
+      panelDirty = true;
+    }
     if (state === 'bgListen') {
       if (now - bg.t0 >= LISTEN_LEAD_MS + BG_SECONDS * 1000) finishListen();
       else if (now - lastPanelDraw > 200) panelDirty = true;      // the countdown
@@ -1291,7 +1616,7 @@ function frame(time) {
     // the preview has no hands to pinch with: it starts the listen by itself
     if (SIM && state === 'bgReady' && !bg.set && !bg.skipped && stream.map && stream.map.scale && now - stream.lastArrive < 1000) startListen();
     if (live.marker) updateLiveMarker();
-    if ((state === 'live' || state === 'bgReady') && now - lastPanelDraw > 500) panelDirty = true;     // keep the stream line current
+    if ((state === 'live' || state === 'bgReady' || ROOM_STEPS.includes(state)) && now - lastPanelDraw > 500) panelDirty = true;     // keep the stream line current
     if (press && now - lastPanelDraw > 80) panelDirty = true;
     if (flash && now >= flash.until) { flash = null; panelDirty = true; }
     if (panelDirty) { drawPanel(now); panelDirty = false; lastPanelDraw = now; }
@@ -1307,7 +1632,7 @@ function resultsText() {
   if (!reg) return '';
   const L = [];
   const live_ = runMode === 'live';
-  L.push(`ESpheraVision Quest ${live_ ? 'live map (Phase 6a Step 2)' : 'registration test (Phase 6a Step 1)'}, page v${VERSION}`);
+  L.push(`ESpheraVision Quest ${live_ ? 'live map (Phase 6a Step 2, whole room Phase 6b)' : 'registration test (Phase 6a Step 1)'}, page v${VERSION}`);
   L.push(`When: ${new Date().toString()}`);
   L.push(`Settings: mic top to centre ${fmt(MIC_RADIUS * 100, 1)} cm, pass radius ${fmt(TOL * 100, 1)} cm, tip offset ${fmt(TIP * 100, 1)} cm, probe hand ${PROBE}`);
   L.push(`Mic centre above floor: ${fmt(reg.mic[1], 3)} m`);
@@ -1326,15 +1651,26 @@ function resultsText() {
     L.push(`Map: ${s.demo ? 'demo made by the page' : (s.helper && s.helper.demo ? 'demo made by the helper' : 'from the plug-in' + (s.mode ? ', ' + s.mode : ''))}, ${stream.frames} maps received, ${fmt(s.rate, 1)} a second at the end`);
     L.push(`Age of a map when it reached the headset (helper to page): ${s.delayMs === null ? 'not measured' : fmt(Math.max(0, s.delayMs), 0) + ' ms (middle of the last 15)'}${s.rttMs === null ? '' : ', network round trip ' + fmt(s.rttMs, 0) + ' ms'}`);
     L.push(`Display: values below ${fmt(FLOOR, 2)} not drawn, pass mark ${fmt(PASS_DEG, 1)} deg`);
+    L.push(`Drawn on: ${roomLine().text}. ${fmt(room.share * 100, 0)} % of all directions from the mic meet a surface${room.dome ? `; the rest are on a dome of ${fmt(room.reach, 1)} m radius round the mic` : ''}.${!room.scanned.length && room.note ? ` No room scan: ${room.note}.` : ''}`);
+    if (room.seen) L.push(`Headset's scan of the room: ${room.seen} planes (${room.labels}). Walls, floor and ceiling are used, furniture is not.`);
+    L.push(`Drawing: ${fmt(frameMs, 0)} ms a frame at the end (14 ms is 72 a second).`);
     if (bg.set && bg.info) {
       L.push(`Background limit: set from a ${fmt(BG_SECONDS, 0)} s listen (${bg.info.maps} maps, ${MAP_MODES[bg.mode] || 'mode ' + bg.mode}). A direction is drawn only above its loudest background + ${fmt(GATE_DB, 1)} dB. Levels averaged over ${fmt(SMOOTH_S, 2)} s.`);
       L.push(`Background: ${bg.info.spreadDb === null ? 'evenness not known' : 'loudest direction ' + fmt(bg.info.spreadDb, 1) + ' dB above the quietest'}${LEVEL_MODES.has(bg.mode) ? '' : '. In this map mode the values are not sound levels'}.`);
     } else {
       L.push(`Background limit: not used (${bg.why === 'no-levels' ? 'the plug-in sent no levels: needs ESpheraVision 0.3.0 or later' : bg.skipped ? 'step skipped' : 'not set'}).`);
     }
-    L.push(`Hotspot checks (${liveChecks.length}). x = metres right of mark C, h = metres above floor:`);
+    L.push(`Hotspot checks (${liveChecks.length}). x = metres right of mark C (front wall only), h = metres above floor:`);
     liveChecks.forEach((c, k) => {
-      L.push(`  ${k + 1}. touched x ${fmt(c.x, 3)}, h ${fmt(c.h, 3)}; hotspot x ${fmt(c.peakX, 3)}, h ${fmt(c.peakH, 3)}; apart ${fmt(c.d * 100, 1)} cm = ${fmt(c.deg, 2)} deg from the mic, ${c.pass ? 'PASS' : 'OVER'}${c.overDb === null || c.overDb === undefined ? '' : `; hotspot ${fmt(c.overDb, 1)} dB above the background`}; touched point off wall plane ${fmt(c.off * 100, 1)} cm; probe ${c.probe}`);
+      const db = c.overDb === null || c.overDb === undefined ? '' : `; hotspot ${fmt(c.overDb, 1)} dB above the background`;
+      if (c.front && c.near) {
+        L.push(`  ${k + 1}. touched x ${fmt(c.x, 3)}, h ${fmt(c.h, 3)}; hotspot x ${fmt(c.peakX, 3)}, h ${fmt(c.peakH, 3)}; apart ${fmt(c.d * 100, 1)} cm = ${fmt(c.deg, 2)} deg from the mic, ${c.pass ? 'PASS' : 'OVER'}${db}; touched point off wall plane ${fmt(c.off * 100, 1)} cm; probe ${c.probe}`);
+      } else {
+        const what = c.where === 'dome' ? 'the dome (no surface known there)' : whereWords(c.where, c.peakAz);
+        L.push(`  ${k + 1}. hotspot on ${what}, ${dirText(c.peakAz, c.peakEl)}, ${fmt(c.peakRange, 2)} m from the mic; touched point ${dirText(c.az, c.el)}, ${fmt(c.range, 2)} m from the mic, h ${fmt(c.h, 3)}; `
+          + (c.near ? `apart on the surface ${fmt(c.d * 100, 1)} cm` : `the line from the mic to the hotspot passes ${fmt(c.d * 100, 1)} cm from the touched point`)
+          + ` = ${fmt(c.deg, 2)} deg from the mic, ${c.pass ? 'PASS' : 'OVER'}${db}; probe ${c.probe}`);
+      }
     });
   }
   return L.join('\n');
@@ -1364,21 +1700,30 @@ async function startSeeThrough(mode) {
     }
     if (mode === 'live') connectStream();
     setStatus('Starting see-through mode...');
+    // The room scan is asked for in the live map only, and only as an extra: the session starts without it.
+    const wantRoom = mode === 'live' && ROOM;
     const session = await navigator.xr.requestSession('immersive-ar', {
       requiredFeatures: ['local-floor'],
-      optionalFeatures: ['hand-tracking'],
+      optionalFeatures: wantRoom ? ['hand-tracking', 'plane-detection'] : ['hand-tracking'],
     });
     renderer.xr.setReferenceSpaceType('local-floor');
     await renderer.xr.setSession(session);
+    const given = session.enabledFeatures;          // not in every browser: without it, the first frame tells
+    room.feature = wantRoom && (given ? Array.from(given).includes('plane-detection') : true);
+    room.canCapture = room.feature && typeof session.initiateRoomCapture === 'function';
+    room.asked = false; room.scanned = []; room.seen = 0; room.labels = ''; room.lastRead = -1e9;
+    room.note = !ROOM ? 'turned off (?room=0)' : (wantRoom && !room.feature ? 'the headset did not give this page its room scan' : '');
     session.addEventListener('end', () => {
       renderer.setAnimationLoop(null);
       if (reg) saveResults();
       state = 'idle'; press = null; panelPlaced = false; panelHeading = null; probeBuf.length = 0;
+      room.feature = false; room.canCapture = false;
       document.body.classList.remove('presenting');
       setStatus('See-through mode ended. Results are below.');
     });
     document.body.classList.add('presenting');
     restart();
+    if (room.feature) { state = 'roomCheck'; room.t0 = performance.now(); }      // first: is there a scan of this room?
     renderer.setAnimationLoop(frame);
     setStatus('See-through mode is running in the headset.');
   } catch (err) {
@@ -1406,6 +1751,13 @@ function startPreview(mode) {
   };
   framePreview();
   window.addEventListener('resize', framePreview);
+  if (mode === 'live' && query.has('simroom')) {
+    // a made-up scan: a room 4.4 m wide, 4 m deep, 2.6 m high, its front wall 2 cm behind the touched one
+    room.fake = boxRoom([-2.2, 0, -1.52], [2.2, 2.6, 2.5]);
+    const box = new THREE.Box3(new THREE.Vector3(-2.2, 0, -1.52), new THREE.Vector3(2.2, 2.6, 2.5));
+    scene.add(new THREE.Box3Helper(box, 0x566170));
+    readRoom(null, performance.now());
+  }
   restart();
   confirm([0, 1.55, 0]);                    // mic top
   confirm([0.0, 1.5, -1.5]);                // mark C
@@ -1499,7 +1851,19 @@ window.__esv = {
       open: !!(bg.gate && bg.gate.open), above: bg.gate ? bg.gate.above : 0, overDb: overBackgroundDb(),
       line: backgroundLine().text, seconds: BG_SECONDS, gateDb: GATE_DB, spreadDb: bg.info ? bg.info.spreadDb : null };
   },
-  demo,                                         // the page's made-up map: demo.on, demo.db, demo.fan
+  get room() {
+    return { feature: room.feature, canCapture: room.canCapture, asked: room.asked, seen: room.seen, scanned: room.scanned.length,
+      surfaces: room.surfaces.map((s) => s.label), meshes: room.meshes.length, dome: !!room.dome, share: room.share,
+      wallKept: room.wallKept, reach: room.reach, line: roomLine().text, note: room.note, labels: room.labels,
+      beam: !!(live.beam && live.beam.visible) };
+  },
+  // For the tests and the preview: a made-up scan (a list of room.js surfaces, or null for none).
+  setRoom(list) { room.fake = list; room.lastRead = -1e9; if (!list) { room.scanned = []; if (reg && live.marker) { buildRoom(); if (stream.map) onMap(stream.map, false); } } },
+  boxRoom,
+  get hotspotLine() { return hotspotLine().text; },
+  // Preview only: move the camera.
+  lookFrom(pos, at) { camera.position.set(pos[0], pos[1], pos[2]); camera.lookAt(at[0], at[1], at[2]); camera.updateMatrixWorld(true); },
+  demo,                                         // the page's made-up map: demo.on, demo.db, demo.fan, demo.at
   // For the tests: makes this page deaf to the helper, the way a dead connection is, without closing it.
   testStall() { if (stream.ws) { stream.ws.onmessage = null; stream.lastHeard = performance.now(); } },
   get streamLine() { return streamLine().text; },

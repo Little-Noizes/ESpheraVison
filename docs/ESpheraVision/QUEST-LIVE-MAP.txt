@@ -1,10 +1,19 @@
 ESpheraVision: live map in the Meta Quest 3
-(roadmap Phase 6a Step 2, with the background limit of Phase 2a)
+(roadmap Phase 6a Step 2, the background limit of Phase 2a, and the whole
+room of Phase 6b)
 ======================================================================
 
-What this gives: the sound map from the plug-in, drawn on the real wall in the
-headset's see-through view. Proof of concept. Windows computer, Reaper,
-ZYLIA ZM-1, Meta Quest 3, all on the same Wi-Fi.
+What this gives: the sound map from the plug-in, drawn on the real walls,
+floor and ceiling in the headset's see-through view. Proof of concept.
+Windows computer, Reaper, ZYLIA ZM-1, Meta Quest 3, all on the same Wi-Fi.
+
+This build: page and helper 0.4.0, the whole room. NOT YET TRIED ON A
+HEADSET. The build that worked on the rig on 27 Dec 2026 (page and helper
+0.3.1, front wall only) is kept unchanged on GitHub, branch
+backup/working-2026-12-27. The plug-in is the same in both (0.3.0): to go
+back, only the QuestHelper folder needs swapping. Or stay on this build and
+add ?room=0&dome=0 to the address in the headset: that gives the front wall
+only, as in 0.3.1.
 
 How it works: the ESpheraVision window in Reaper sends its finished map to
 the helper program on the same computer (about 7 maps a second). The helper
@@ -15,6 +24,12 @@ their scale). No audio.
 Background limit: after the set-up the page listens to the room for 10
 seconds with the test sound off. From then on it draws only sound that is
 louder than that background. A quiet room shows nothing.
+
+Whole room: the page asks the headset for its scan of the room (the walls,
+floor and ceiling the Quest finds in its own room set-up). The map is drawn
+on all of them, so a source anywhere in the room shows on the surface that
+lies in its direction. With no scan, the map is drawn on the front wall and
+the floor, and on a dome round the mic for every other direction.
 
 Before the first use
 --------------------
@@ -59,9 +74,23 @@ Each session
    will also get a box for typing the numbers once it has been updated.)
 
 4. The page shows "Map (PWD): 7 a second". Press Start live map and allow
-   see-through and hand tracking.
+   what the headset asks for: see-through, hand tracking, and the use of
+   its scan of the room (the wording is the headset's own).
 
-5. Take three points. A panel floats straight ahead of you, just above the
+5. The room. One of three things happens, and the panel says which:
+     a. The headset has a scan of this room. The panel says for a moment
+        "Room scan: 4 walls, floor, ceiling" (or what it found) and goes
+        straight on to the three points.
+     b. It has none. After 3 seconds the panel says "No scan of this room".
+        One quick pinch starts the headset's own room scan: look round the
+        room as it asks, a minute or two, and you come back to the page.
+        Or hold a pinch for 2 seconds to carry on without a scan.
+     c. The page was not allowed the scan, or this browser does not give
+        one. The page goes straight on without it.
+   Without a scan the map is drawn on the front wall and the floor out to
+   3 m from the mic, and on a dome of 3 m round the mic for the rest.
+
+6. Take three points. A panel floats straight ahead of you, just above the
    middle of your view. It follows your head and says which point is next:
      Step 1: the very top of the ZYLIA,
      Step 2: the wall straight ahead of the red dot, at mic height,
@@ -77,7 +106,7 @@ Each session
    (Controllers also work: front of the right controller on the point, left
    trigger to confirm. Left-handed: add ?probe=left to the address.)
 
-6. Background noise. The panel now says "Background noise".
+7. Background noise. The panel now says "Background noise".
      a. Test sound off. Leave the room as it normally is (fans, air
         conditioning and so on stay as they are).
      b. One quick pinch, either hand. The panel counts down from 10.
@@ -85,28 +114,39 @@ Each session
    To carry on without this step, hold a pinch for 2 seconds. The map then
    shows as it did in version 0.2: its loudest spot is always drawn.
 
-7. Turn the test sound on. Only sound louder than the background is drawn:
-   colours on the wall, a white cross on the hotspot, and a line on the panel
-   such as "Loudest spot: 12 dB above the background". With the sound off
-   again the wall goes clear and the panel says "Nothing above the
-   background just now". The ring round the cross is the pass mark (5
-   degrees). The small globe on the mic shows the whole map, in case the
-   source is not on this wall.
+8. Turn the test sound on, anywhere in the room. Only sound louder than the
+   background is drawn: colours on whichever wall, floor or ceiling lies in
+   that direction from the mic, a white cross on the hotspot, a thin white
+   beam from the mic to it, and lines on the panel such as "Loudest spot:
+   12 dB above the background" and "Hotspot: on the wall on the mic's left,
+   1.40 m above floor, 2.8 m from the mic". Beside the title the panel says
+   what the map is being drawn on. With the sound off again the room goes
+   clear and the panel says "Nothing above the background just now". The
+   ring round the cross is the pass mark (5 degrees). The small globe on the
+   mic shows the whole map at a glance.
+
+   The mic knows the direction of a sound, not its distance. The colours
+   are put on the first surface that direction meets. A loudspeaker on a
+   stand in the middle of the room is somewhere on the beam, with its
+   colours on the wall behind it. From beside the mic the two line up. From
+   elsewhere they do not, and that is expected.
 
    You can walk around. Only the mic has to stay where it is.
 
-8. To check a position: right index finger on the loudspeaker, keep it
-   there, one quick pinch with the left hand. The panel reads how far the
-   hotspot is from that point, in cm and degrees.
+9. To check a position: right index finger on the loudspeaker, keep it
+   there, one quick pinch with the left hand. The panel reads the angle at
+   the mic between that point and the hotspot, and a distance: along the
+   surface if the point is on it (within 30 cm), otherwise how far the
+   point is from the beam.
 
-9. Holding a pinch (the panel says what letting go will do):
+10. Holding a pinch (the panel says what letting go will do):
      2 seconds: listen to the background again. Do this if the room
                 changes, or after changing ANYTHING in the plug-in window
                 (map mode, EQ, order, averaging) or the mic gain. The old
                 background no longer fits after such a change.
      4 seconds: take the three points again. Do this if the mic is moved.
 
-10. To finish: palm-up pinch (or the controller's menu button) to leave
+11. To finish: palm-up pinch (or the controller's menu button) to leave
    see-through. The results are listed on the page, with a Copy button.
    Close the helper window on the computer.
 
@@ -154,6 +194,18 @@ If something is wrong
   traffic, a door). Listen again for longer (?bg=20) or raise the limit
   (?gate=6). Raising "Map Avg" in the plug-in window also steadies it, then
   listen again.
+- The panel says "No scan of this room" but the room has been scanned: the
+  headset may not know it is in that room yet. Look round the room for a few
+  seconds: when the scan arrives the page carries on by itself. If it does
+  not, pinch once to scan again, or hold a pinch to carry on without.
+- Colours are on the wrong surface, or a wall is missing: the headset's scan
+  is wrong or old. Leave see-through, redo the headset's room set-up (search
+  the headset's Settings for "space" or "room"), and start again. The results
+  text lists what the scan held.
+- The view judders with the whole room drawn: add ?room=0&dome=0 to the
+  address (front wall only), and note it with the results.
+- A hotspot floats in mid air: no surface is known in that direction, so it
+  is on the dome. The panel says so.
 - The panel is too low or too high in view: add ?pup=10 (lower) or ?pup=22
   (higher) to the address. ?pdist=0.9 moves it further away.
 - Reaper crashes when SPARTA PowerMap and ESpheraVision are on the same
@@ -178,7 +230,19 @@ Limits of this step
   them, which adds that much lag. ?smooth=0 turns it off.
 - Tried so far on made-up sound fields only (even background, one source).
   A real room is the next test.
-- One flat vertical wall. Floor, ceiling and other walls come later (6b).
+- Whole room (0.4.0): checked on a computer with a made-up room and an
+  emulated headset only. Not yet tried on a real Quest. What the real
+  headset calls its planes, how long its scan takes to arrive and how well
+  the view keeps up are all to be found out.
+- Only walls, floor and ceiling are drawn on. Furniture in the scan is left
+  out, and so are doors and windows (they sit in walls that are drawn).
+- The page does not work out what the mic can and cannot see. In a room
+  that is not a plain box (an L shape, an alcove), a hotspot can also show
+  on a wall that is hidden from the mic behind another.
+- A source that is not on a wall is drawn on the wall behind it. The beam
+  from the mic passes through the source.
+- Without a scan the dome is a made-up surface 3 m from the mic (?domer=3).
+  It can sit beyond the real walls of a small room.
 - The plug-in window must stay open.
 - Registration is redone each time see-through mode starts.
 - The age shown on the page is from the helper to the headset. The plug-in's
