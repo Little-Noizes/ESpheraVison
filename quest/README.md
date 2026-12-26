@@ -1,18 +1,22 @@
 # ESpheraVision: Quest see-through viewer
 
-Roadmap Phase 6a (the Quest 3 see-through overlay, proof of concept). This folder is a
-static web page. It has no build step and needs no server-side code.
+Roadmap Phase 6a (the Quest 3 see-through overlay, proof of concept). This folder holds
+a static web page with no build step, and a small helper program for the live map.
 
 | Step | What | State |
 |---|---|---|
-| 1 | Registration test page: place the ZM-1 in the room from three touched points, draw test spots on the wall, read the error against taped marks | built, tested with an emulated headset, **not yet tried on a real Quest 3** |
-| 2 | Live map from the plug-in, through a small helper program on the laptop | not started |
+| 1 | Registration test page: place the ZM-1 in the room from three touched points, draw test spots on the wall, read the error against taped marks | built. **Dry run on a real Quest 3, 26 Dec 2026** (below). The measured run at 1.5 m with a tape measure is still to do |
+| 2 | Live map from the plug-in, through a small helper program on the computer | **built and tested with an emulated headset, 26 Dec 2026. Not yet tried on the rig** |
 | 3 | Castro's judgement in the headset | not started |
 
-Live page: https://little-noizes.github.io/ESpheraVison/ (served from the `gh-pages`
-branch, which holds a copy of this folder without the tests).
+Public page: https://little-noizes.github.io/ESpheraVison/ (served from the `gh-pages`
+branch, which holds a copy of this folder without the tests and the helper). It still
+shows the Step 1 page of 24 Dec 2026 until it is republished. The live map does not need
+it: the helper serves its own copy of the page.
 
-## What Step 1 does
+User steps for the live map: [docs/ESpheraVision/QUEST-LIVE-MAP.txt](../docs/ESpheraVision/QUEST-LIVE-MAP.txt).
+
+## How the page works
 
 The Quest browser's see-through mode (WebXR `immersive-ar`) shows the room through the
 headset's cameras and lets a web page draw on top. The page draws on a transparent
@@ -24,85 +28,246 @@ that from three touched points:
 
 1. the top of the ZM-1 (the mic's centre is taken 5 cm below it, option `?r=`);
 2. mark C on the wall, straight ahead of the mic's red dot;
-3. any other point on the same wall, about 1 m to one side.
+3. any other point on the same wall, about 1 m to one side (at least 0.3 m).
 
-From those it works out the mic position, the way it faces and the wall plane. Each
-map direction is then drawn where a line from the mic in that direction meets the
-wall. The spot stays on the wall as the viewer walks about.
+From those it works out the mic position, the way it faces and the wall plane.
+
+- **Registration test (Step 1):** four fixed map directions are drawn where a line from
+  the mic in that direction meets the wall.
+- **Live map (Step 2):** every point of the wall is coloured by the map value in the
+  direction from the mic to that point. The hotspot therefore stays on the wall as the
+  viewer walks about. A white cross marks the hotspot centre, with a ring at the pass
+  mark (5 degrees). A small globe on the mic shows the whole map.
 
 Assumptions: the mic stands upright, and the wall is flat and vertical.
 
 Direction convention (same as the plug-in, `tests/README.md`): azimuth positive to the
 mic's left, elevation positive up, 0 deg azimuth is the red dot.
 
-## How to run the test on the headset
+## How the live map gets to the headset
 
-The page itself carries the steps. Short version:
+```
+ESpheraVision window in Reaper          about 7 maps a second
+  > UDP datagram to 127.0.0.1:28500     this computer only (stream/esv_stream.c)
+  > helper program (helper/)            https page + WebSocket on the local network
+  > Quest browser, see-through mode     this folder's page
+```
 
-1. Mic 1.5 m from a flat wall, red dot facing the wall, square to it.
-2. Tape marks: C straight ahead at the height of the middle of the mic, L and R
-   0.87 m either side of C, U 0.55 m above C (for other distances d: d x 0.577 and d x 0.364).
-3. Open the live page in the Meta Quest browser, press **Start see-through**.
-4. Put the blue dot on the mic top, mark C, then the wall to one side, confirming each
-   with a trigger pull or a pinch.
-5. Put the blue dot on each taped mark and confirm. The panel shows the miss in cm.
-6. Leave see-through mode. The results are listed on the page, with a Copy button.
+- The plug-in window sends the same finished map it draws: 200 x 100 cells over the
+  full sphere, values 0 to 1 sent as one byte each. Nothing is sent from the audio
+  thread. If the helper is not running, the datagrams go nowhere.
+- The helper is needed because the Quest browser only starts see-through mode on a page
+  loaded over https. It makes its own certificate on first run (kept in the user's
+  settings folder), so the browser warns once: Advanced, then Proceed.
+- The helper also answers plain http on port 8080 and forwards to https on 8443, so
+  only numbers have to be typed in the headset: `192.168.1.23:8080`.
+- The helper takes maps from this computer only (it listens on 127.0.0.1). It serves the
+  page files and the map stream to the local network. No audio, nothing recorded.
 
-Gate (roadmap 13.5): each taped mark within 4 cm of its spot, and the spots stay put
-as the viewer walks 2 m to each side.
+### Packet from the plug-in (version 1)
+
+Little-endian. Full description in `audio_plugins/_ESpheraVision_/stream/esv_stream.h`.
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | `ESVM` |
+| 4 | 2 | version, 1 |
+| 6 | 2 | header size, 32 |
+| 8 | 4 | frame counter |
+| 12 | 2 + 2 | width, height |
+| 16 | 4 + 4 | horizontal and vertical field of view, degrees (float) |
+| 24 | 1 | encoding, 1 = one byte per cell |
+| 25 | 1 | map mode (1 PWD, 2 MVDR, 4 MUSIC, 6 Min-Norm) |
+| 26 | 2 | source id, tells two plug-in windows apart |
+| 28 | 4 | map size in bytes |
+| 32 | | the map: row 0 is the lowest elevation, column 0 is azimuth -180 |
+
+The helper puts 24 bytes in front before passing it on: `ESVH`, version, header size,
+the time it received the map (ms, float64), and a count. The page uses that time, and a
+small clock exchange with the helper, to show how old each map is when it arrives.
+
+One fixed example packet is checked byte for byte in all three places that handle it:
+`tests/test_stream.c` (the plug-in's code), `helper/test_helper.py` and
+`tests/stream.test.mjs` (the page).
+
+## Result on the real headset, 26 Dec 2026 (Step 1, dry run)
+
+Castro, Meta Quest 3, hands only (the controllers' batteries were flat), in a crowded
+room, so the mic stood about 0.5 m from the wall and A4 sheets stood in for a tape measure.
+
+| Check | Result |
+|---|---|
+| Page loads in the Quest browser, see-through mode starts | yes |
+| Blue dot follows the right index fingertip | yes, while the hand is in view of the headset |
+| Panel readable and out of the way | yes |
+| Spots stay on the wall when stepping sideways | yes |
+| Side spots at the right distance (0.31 m at 0.53 m from the wall) | first go about 0.40 m, later goes one A4 length (0.30 m): correct to about 1 cm |
+| Page's own readings (distance from the touched point to the drawn spot) | 0.2, 0.1 and 0.2 cm |
+
+What it changed in the page (version 0.2.0):
+
+- **Pinch with the other hand.** The 10 cm error on the first go went away when the
+  confirming pinch was made with the left hand. A pinch with the measuring hand moves
+  the fingertip. The page now says so, and it takes the point where the blue dot was
+  last held still before the press, not its position at the press (`stablePoint` in
+  `geometry.js`, with a test that reproduces the drag).
+- Holding a pinch now has to last 2 s to start again (it was 1.5 s, and the page said 2).
+- Typing the page address in the headset was slow and error-prone (the hyphen and the
+  capitals). For the live map only numbers are typed.
+
+Not yet shown: the 4 cm gate at 1.5 m against taped marks set out with a tape measure.
+
+## Result on the real headset, 26 Dec 2026 (Step 2, first live run)
+
+Castro, Meta Quest 3, hands only, home desktop running Reaper, ESpheraVision 0.2.0 and the
+helper. Not a measured run: no tape measure and no walk test yet.
+
+| Check | Result |
+|---|---|
+| Headset reaches the helper's page over Wi-Fi, certificate warning accepted | yes |
+| Page offers Start live map and Start registration test | yes |
+| Live map appears after the three points | yes ("it kinda works") |
+| Direction of the hotspot | correct |
+| Picture steady | no: "image keeps jumping" |
+| Instruction panel readable | no: it sat to the left and stayed out of view when the head turned |
+| Set-up steps clear | no: "a bit flimsy" |
+
+What it changed in the page (version 0.2.1):
+
+- **The panel is now straight ahead**, 16 degrees above the middle of the view, 0.7 m away,
+  and follows the head (`panelTarget` and `panelStep` in `geometry.js`). It stays put for
+  head movements under 10 degrees so the words do not swim. Before, it sat 32 degrees to
+  one side and only moved once it was 37 degrees further off, so it could be 69 degrees
+  from where the head pointed. Options `?pup=` and `?pdist=` move it.
+- **The steps are written as numbered actions, hand by hand**, in Castro's words: right
+  index finger on the point and keep it there, one quick pinch with the left hand, keep
+  still until the panel shows the next step.
+- **The page now shows that it has taken a point**: the dot on the fingertip turns green
+  when it has been held still, the panel shows "Point 1 taken" across the top, and the
+  headset gives a short tone (`?beep=0` turns it off; never during the live map).
+- **A point taken while the hand is moving is refused** in the three set-up steps, with
+  the reason on the panel. After two refusals in a row the next press is taken with a
+  warning, so a hand the headset cannot track steadily does not block the set-up.
+- The live panel says that the viewer can walk around and that only the mic must stay put.
+
+Version 0.2.2, same day: the automatic test of 0.2.1 failed once on GitHub's slower machine
+at "held still, the dot turns green". Cause: the held-still rule needs positions covering
+90 ms inside a 150 ms window. One slow frame, or frames about 80 ms or more than 150 ms
+apart, leave too few positions, so the dot could flick back to blue although the hand had
+not moved. Now the window is three frames long when frames are slow (150 ms otherwise),
+and once green the dot stays green until it has moved 6 mm. On the headset's normal 72
+frames a second nothing changes.
+
+The jumping picture is a separate matter: the map is scaled to its own loudest point each
+frame, so a quiet room still shows a brightest spot that wanders. That is fixed by the
+background step (roadmap Phase 2), not in this version.
 
 ## Files
 
 | File | What |
 |---|---|
 | `index.html` | the page and the written steps |
-| `app.js` | see-through session, blue dot, panel, drawing, results |
+| `app.js` | see-through session, blue dot, panel, drawing, live map, results |
 | `geometry.js` | the registration maths, no 3D library, tested on its own |
-| `vendor/three/` | three.js 0.160.0 (MIT), copied in so the page needs no other site and can later be served on a site with no internet |
-| `tests/geometry.test.mjs` | 8 maths checks, run with Node |
-| `tests/run_browser_tests.py` | 30 page checks in Chrome: preview, then an emulated Quest 3 with controllers and with hands |
+| `stream.js` | reading the map messages, finding the hotspot, the clock exchange. No 3D library, tested on its own |
+| `helper/esv_quest_helper.py` | the helper program. Python 3.9 or newer, needs the `cryptography` package |
+| `helper/test_helper.py` | 17 tests of the helper |
+| `helper/collect_licences.py`, `helper/THIRD-PARTY.txt` | used when the helper is packed for Windows |
+| `vendor/three/` | three.js 0.160.0 (MIT), copied in so the page needs no other site and works on a site with no internet |
+| `tests/geometry.test.mjs`, `tests/stream.test.mjs` | 21 maths checks, run with Node |
+| `tests/run_browser_tests.py` | 61 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, and the live map end to end through the helper |
+
+## Run the helper
+
+Packed program (no Python needed): the automatic Windows build attaches it to every run
+as the `QuestHelper` folder, next to the plug-in. Double-click
+`ESpheraVisionQuestHelper.exe`.
+
+From the source:
+
+```
+python -m pip install cryptography
+python quest/helper/esv_quest_helper.py            # waits for the plug-in
+python quest/helper/esv_quest_helper.py --demo     # made-up moving hotspot, no plug-in
+python quest/helper/esv_quest_helper.py --selftest # checks itself and exits
+```
+
+Options: `--https-port 8443`, `--http-port 8080` (`-1` for none), `--udp-port 28500`
+(must match the plug-in, environment variable `ESV_STREAM_PORT`), `--bind`, `--page-dir`,
+`--cert-dir`, `--verbose`.
 
 ## Tests
 
 ```
 cd quest
-npm test                 # geometry, needs Node 18 or newer
-npm install              # fetches Meta's IWER headset emulator, test only
-pip install playwright
+npm test                              # geometry and stream maths, needs Node 18 or newer
+npm install                           # fetches Meta's IWER headset emulator, test only
+pip install playwright cryptography
+python3 helper/test_helper.py
 python3 tests/run_browser_tests.py --chrome /usr/bin/google-chrome
 ```
 
-Both run automatically on GitHub for every pull request (job "Quest page tests").
+All three run automatically on GitHub for every pull request (job "Quest page tests").
+The helper's tests also run on Windows, and the packed helper runs its self test there.
 
-Recorded result, 24 Dec 2026, Linux cloud session, Node 22.24, Chrome (headless,
-software rendering), IWER 2.10.0: geometry 8 of 8, page 30 of 30.
+Recorded result, 26 Dec 2026, Linux cloud session, Node 22.24, Python 3.13, Chrome
+(headless, software rendering), IWER 2.10.0: maths 21 of 21, helper 17 of 17, page 61 of 61.
+Same day on GitHub: the same three on Linux, the helper's 17 tests on Windows Server
+2022, the packed helper's self test 4 of 4, and the plug-in's stream test 20 of 20 built
+with Visual Studio.
 
-What the tests prove: the page starts a see-through session, takes points from
-controllers and from hands, refuses bad points with a reason, puts the spots where a
-tape measure says (0.87 m and 0.55 m at 1.5 m), reads check distances correctly,
-restarts on a long press and lists the results after the session ends.
+What the tests prove:
 
-What they do not prove, and the real headset has to show:
+- Step 1, as before: the page starts a see-through session, takes points from controllers
+  and from hands, refuses bad points with a reason, puts the spots where a tape measure
+  says, reads check distances correctly, restarts on a long press and lists the results.
+- The plug-in's packet, the helper and the page agree on the format, byte for byte.
+- A map sent to the helper the way the plug-in sends it reaches the page in the emulated
+  headset unchanged, at the rate it was sent.
+- The hotspot is drawn on the wall where a tape measure puts that direction, read back
+  from the picture itself: red at the hotspot, green 10 degrees away, nothing 50 degrees away.
+- The hotspot centre is found to 0.03 degrees on a smooth made-up lobe, although the map
+  cells are 1.8 degrees apart.
+- The hotspot follows when the source moves. When the maps stop, the page says so and
+  hides the marker. When the helper is closed, the page keeps running and reconnects.
+- Another website cannot read the map stream, and the helper serves nothing but the page files.
 
-- how accurately the Quest tracks a fingertip or a controller against a tape measure;
-- where the blue dot sits on the real controller;
-- how well the see-through picture lines up with what is drawn;
-- that the panel is readable and out of the way;
-- whether the headset's boundary gets in the way near the wall.
+What they do not prove, and the rig has to show:
+
+- that the Quest browser accepts the helper's certificate and reaches the computer on
+  the Wi-Fi in use;
+- the real map: the made-up lobe is smooth, and the plug-in's map is built from an 812-point
+  scan grid, so the real hotspot centre can sit up to about 5 degrees off (roadmap F8);
+- the lag from sound to picture. The page measures the helper-to-headset part only;
+- no audio dropouts in Reaper over 30 minutes, and Reaper carrying on when the helper closes;
+- how the colours read against a real wall, and whether the globe on the mic helps or distracts;
+- the Windows firewall and "unsigned program" prompts on the E-LAB laptop.
 
 ## Options
 
 Add to the page address: `?probe=left` (measure with the left hand), `?r=0.05` (top of
-mic to its centre, metres), `?tol=0.04` (pass radius, metres), `?tip=0.02` (move the
-controller's blue dot forward along its pointing ray, metres), `?sim` (preview with
-made-up points, no headset).
+mic to its centre, metres), `?tol=0.04` (registration test pass radius, metres),
+`?pass=5` (live map pass mark, degrees), `?floor=0.7` (live map: values below this are
+not drawn), `?alpha=0.8` (how solid the colours are), `?globe=0` (no globe on the mic),
+`?tip=0.02` (move the controller's blue dot forward along its pointing ray, metres),
+`?pup=16` (panel: degrees above the middle of the view, negative for below), `?pdist=0.7`
+(panel: metres from the head), `?beep=0` (no tone when a point is taken),
+`?sim` (preview with made-up points, no headset), `?demo` (live map with a hotspot made
+up by the page, no helper; `?demo=20,10` fixes it at 20 deg left, 10 deg up), `?test`
+(registration test first, even when the helper is there).
 
-## Known limits of Step 1
+## Known limits
 
 - Registration is redone each time see-through mode starts. Saving it between sessions
   (anchors) comes later.
 - One flat vertical wall only. Floor, ceiling and other walls come with the full viewer (6b).
-- No sound map yet. The spots are fixed test directions.
+- The map is the plug-in's 0 to 1 picture: there is always a brightest spot, even in a
+  quiet room. Absolute levels and the background gate come with Phase 2.
+- The plug-in window must be open for maps to be sent.
+- Colours on the wall run blue, green, yellow, red from low to high, with only the upper
+  part of the range drawn. The plug-in's own window uses a different colour scale
+  (yellow is high) and a logarithmic step before colouring, so the two pictures do not
+  look the same, although they come from the same numbers.
 
 ## Licence
 

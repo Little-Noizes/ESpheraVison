@@ -10,7 +10,13 @@ build it.
 
 ## 1. Status
 
-Phase 0, build and baseline. Started 21 Dec 2026.
+Phase 0, build and baseline. Started 21 Dec 2026. Gate signed off by Castro on
+26 Dec 2026 on the home desktop, with one known issue carried (below).
+
+Phase 6a (Quest 3 see-through overlay, proof of concept) is in `quest/`: see
+[quest/README.md](../../quest/README.md). Step 2, the live map, adds a map
+stream to the plug-in (version 0.2.0) and a helper program. User steps:
+[QUEST-LIVE-MAP.txt](QUEST-LIVE-MAP.txt).
 
 | Phase 0 item | State |
 |---|---|
@@ -23,12 +29,37 @@ Phase 0, build and baseline. Started 21 Dec 2026.
 | Automatic Windows build of the VST3, with OpenBLAS linked in statically | done. First green build 21 Dec 2026 |
 | Plug-in loads in a test host (pluginval, strictness 5: open, window, audio at 44.1 to 96 kHz, state, VST3 validator) | done on the build server, 21 Dec 2026. This is not Reaper and not the rig |
 | Offline maths tests pass in the Windows build as well, linked against the plug-in's own OpenBLAS (MVDR included) | done on the build server, 21 Dec 2026 |
-| Loads in Reaper next to the installed SPARTA | **to do on the rig (Castro)** |
-| Same map as the installed PowerMap on the same recorded take | **to do on the rig (Castro)** |
-| Four orientation checks: front, right, above, behind | **to do on the rig (Castro)** |
-| CPU load compared with the installed PowerMap | **to do on the rig (Castro)** |
+| Loads in Reaper next to the installed SPARTA | done, 26 Dec 2026, home desktop, build 0.1.0. Title, About box and layout correct. **Known issue:** Reaper crashes when PowerMap and ESpheraVision are loaded in the same process. Fine with ESpheraVision set to "Run as > Separate process" |
+| Same map as the installed PowerMap | done live, 26 Dec 2026: a talking phone swept round the mic, both plug-ins side by side, PWD, MVDR and MUSIC (1 source). The maps moved together. Not yet done on a recorded noise take with screenshots |
+| Four orientation checks: front, right, above, behind | done, 26 Dec 2026, PWD, live |
+| CPU load compared with the installed PowerMap | done, 26 Dec 2026: Reaper track FX CPU about 1.6% with PowerMap, about 3% with ESpheraVision (run as a separate process) |
 
-The last four rows are the Phase 0 gate. They can't be done from a build server.
+The last four rows are the Phase 0 gate. Castro signed it off on 26 Dec 2026.
+
+Load test finding, 26 Dec 2026 (version 0.2.0, on the build server):
+- The second automatic build of the live map branch crashed in pluginval at the
+  end of its last test. The build before it, of the same plug-in code, had passed.
+- Repeating the load test 21 times each gave: ESpheraVision 20 passed and one
+  heap corruption at the same place, ESpheraVision with the stream switched off
+  21 passed, stock PowerMap from the same build 21 passed. So 2 failures in 23
+  runs with the stream on, none in 42 without.
+- The stream's memory handling was read through and found in bounds. What it did
+  to the whole process was to start Windows networking when a plug-in window
+  opened and shut it down again (WSACleanup) when the window closed. It now
+  starts it once and leaves it running.
+- 41 runs each after that change: 41, 41 and 41 passed. That fits the shutdown
+  being the cause. It does not prove it: at the earlier rate, 41 clean runs would
+  happen by chance about one time in fifty.
+- The automatic build now repeats the load test 11 times and fails if
+  ESpheraVision fails any of them.
+- Whether this has anything to do with the Reaper crash below is not known. That
+  crash was seen with version 0.1.0, which has no stream.
+
+Open after the gate:
+- The same-process crash with PowerMap. Not yet investigated. Wanted: the
+  Windows crash record (Event Viewer > Windows Logs > Application, the
+  "Application Error" entry for reaper.exe names the faulting module).
+- The same-map check on a recorded steady-noise take (T3), with screenshots.
 
 ## 2. Names and IDs
 
@@ -38,7 +69,7 @@ The last four rows are the Phase 0 gate. They can't be done from a build server.
 | Shown in Reaper as | VST3: ESpheraVision (E-LAB) |
 | Manufacturer code | `Elab` |
 | Plug-in code | `Esv1` |
-| Version | 0.1.0 |
+| Version | 0.2.0 (0.1.0 was the Phase 0 build) |
 | CMake target | `espheravision_VST3` |
 | Repository | `Little-Noizes/ESpheraVison` (the repository name is missing an "i") |
 
@@ -160,6 +191,9 @@ Notes:
 | `audio_plugins/_ESpheraVision_/src/` | Copy of PowerMap's window and wrapper. Changed: title, About button, source link, include names |
 | `audio_plugins/_ESpheraVision_/core/` | Copy of SAF's `powermap` example. Changed: include names only |
 | `cmake/EsvPatchSaf.cmake`, `patches/` | SAF fix (see `patches/README.md`) |
+| `audio_plugins/_ESpheraVision_/stream/` | New in 0.2.0. Sends the finished display map to the Quest helper on the same computer, one UDP datagram per map. Plain C, no JUCE, no SAF. Called from the window's timer, never from the audio thread |
+| `audio_plugins/_ESpheraVision_/src/PluginEditor.*` | 0.2.0: opens the stream, sends each map after it is drawn, and reports the stream in the About box |
+| `quest/` | New. The Quest see-through web page and its helper program (`quest/README.md`) |
 | `tests/` | New |
 | `.github/workflows/esv-ci.yml` | New |
 | `README.md`, `.gitignore`, `docs/ESpheraVision/` | New header, two ignore lines, these pages |

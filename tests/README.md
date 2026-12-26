@@ -33,6 +33,7 @@ To see the numbers a test prints, run it directly, for example
 | `test_zylia_bands` | The analysis order the "Zylia" preset uses in each frequency band. | 1st order below 420 Hz, 2nd to 1.2 kHz, 3rd to 3.5 kHz, 2nd to 3.7 kHz, nothing above |
 | `test_grid_stats` | The spacing of the scan grid. | 812 points, 6.0 to 8.4 deg apart, worst-case snap error 4.8 deg |
 | `core_unmodified` | Phase 0 only: the core is still an untouched copy of SAF's `powermap` example. | all four files unchanged |
+| `test_stream` | The map stream to the Quest helper (Phase 6a Step 2, `stream/esv_stream.c`): the packet layout byte for byte against a fixed example that the helper's and the page's tests also use, a full map sent over the loopback network arriving unchanged, no harm when nothing is listening, and the off switch. Needs no SAF. | 20 of 20 checks |
 
 ## Reading the results
 

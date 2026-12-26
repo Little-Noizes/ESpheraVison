@@ -257,6 +257,10 @@ PluginEditor::PluginEditor (PluginProcessor& p)
     aboutButton.setTooltip("Version, licence and source code.");
     aboutButton.onClick = [this] { showAbout(); };
 
+    /* Map stream to the Quest helper (E-LAB, Phase 6a Step 2). Port 28500 on this
+       computer unless the environment variable ESV_STREAM_PORT says otherwise (0 = off). */
+    mapStream = esv_stream_create(0);
+
     /* Specify screen refresh rate */
     startTimer(140);//80); /*ms (40ms = 25 frames per second) */
 
@@ -267,6 +271,8 @@ PluginEditor::PluginEditor (PluginProcessor& p)
 PluginEditor::~PluginEditor()
 {
     stopTimer();
+    esv_stream_destroy(mapStream);
+    mapStream = nullptr;
     setLookAndFeel(nullptr);
 }
 
@@ -440,7 +446,12 @@ void PluginEditor::showAbout()
             "GNU General Public License, version 3. It comes with ABSOLUTELY NO WARRANTY.\n\n"
          << "Built with JUCE 8 (GNU AGPL v3), the Spatial_Audio_Framework (ISC), OpenBLAS (BSD 3-Clause) "
             "and the VST3 SDK (MIT). VST is a registered trademark of Steinberg Media Technologies GmbH.\n\n"
-         << "Source code and licence texts: https://github.com/Little-Noizes/ESpheraVison";
+         << "Source code and licence texts: https://github.com/Little-Noizes/ESpheraVison\n\n";
+    if (esv_stream_port(mapStream) > 0)
+        text << "Quest map stream: on, to this computer only (UDP port " << esv_stream_port(mapStream)
+             << "). Maps sent since this window opened: " << (int) esv_stream_frames_sent(mapStream) << ".";
+    else
+        text << "Quest map stream: off.";
     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "About ESpheraVision", text, "OK", this);
 }
 
@@ -523,12 +534,26 @@ void PluginEditor::timerCallback()
 
     /* refresh the powermap display */
     if ((overlayIncluded != nullptr) && (processor.getIsPlaying())) {
-        float* dirs_deg, *pmap;
-        int nDirs, pmapReady, pmapWidth, hfov, aspectRatio;
+        /* E-LAB: start from empty values. powermap_getPmap() can return "ready" without filling
+           these in while the core is being set up again, and the stream below must then send nothing. */
+        float* dirs_deg = nullptr, *pmap = nullptr;
+        int nDirs = 0, pmapReady = 0, pmapWidth = 0, hfov = 0, aspectRatio = 0;
         pmapReady = powermap_getPmap(hPm, &dirs_deg, &pmap, &nDirs, &pmapWidth, &hfov, &aspectRatio);
+        if (pmap == nullptr || dirs_deg == nullptr || powermap_getCodecStatus(hPm) != CODEC_STATUS_INITIALISED)
+            pmapReady = 0;
         overlayIncluded->setEnableTransparency(CB_webcam->getSelectedId() > 1 ? true : false);
         if(pmapReady){
             overlayIncluded->refreshPowerMap(dirs_deg, pmap, nDirs, pmapWidth, hfov, aspectRatio);
+
+            /* E-LAB, Phase 6a Step 2: send the same finished map to the Quest helper.
+               One local UDP datagram, never blocks, harmless if nothing is listening. */
+            if (mapStream != nullptr && pmap != nullptr && pmapWidth > 0 && aspectRatio > 0) {
+                const int pmapHeight = (int)((float)pmapWidth/(float)aspectRatio + 0.5f);
+                if (pmapHeight > 0 && nDirs == pmapWidth*pmapHeight)
+                    esv_stream_send_map(mapStream, pmap, pmapWidth, pmapHeight,
+                                        (float)hfov, (float)hfov/(float)aspectRatio,
+                                        powermap_getPowermapMode(hPm));
+            }
         }
         if(overlayIncluded->getFinishedRefresh()){
             powermap_requestPmapUpdate(hPm);

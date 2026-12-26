@@ -1,0 +1,124 @@
+ESpheraVision: live map in the Meta Quest 3 (roadmap Phase 6a, Step 2)
+======================================================================
+
+What this gives: the sound map from the plug-in, drawn on the real wall in the
+headset's see-through view. Proof of concept. Windows computer, Reaper,
+ZYLIA ZM-1, Meta Quest 3, all on the same Wi-Fi.
+
+How it works: the ESpheraVision window in Reaper sends its finished map to
+the helper program on the same computer (about 7 maps a second). The helper
+serves a web page to the headset's browser and passes each map on. Only the
+map leaves the computer (20,000 numbers, 0 to 255). No audio.
+
+Before the first use
+--------------------
+1. Install the plug-in from this download (INSTALL.txt). It must be version
+   0.2.0 or later: click About in the plug-in window. The About box also says
+   "Quest map stream: on" and counts the maps sent.
+
+2. Copy the whole "QuestHelper" folder somewhere handy, for example the
+   Desktop. Nothing is installed.
+
+Each session
+------------
+1. Reaper: ZM-1 track armed, input monitoring on, ZYLIA Ambisonics Plugin,
+   then ESpheraVision. Leave the ESpheraVision window OPEN: the map is only
+   sent while the window is open. Max Order 3rd, Mic preset Zylia, Map Mode
+   PWD to start with. The map should be moving.
+
+2. Double-click QuestHelper\ESpheraVisionQuestHelper.exe. A black window
+   opens and shows an address made of numbers, for example:
+
+        192.168.1.23:8080
+
+   - First run: Windows may say "Windows protected your PC" because the
+     program is not signed. Choose More info, then Run anyway.
+   - Windows Firewall may ask whether to allow it. Allow it on private
+     networks. Without that the headset cannot reach the computer.
+   - Within a few seconds the window should say "Plug-in: maps are arriving."
+
+3. Headset: open Browser and type that address. Next time, use a bookmark.
+   The browser warns that the connection is not private. That is expected,
+   because the computer makes its own certificate: choose Advanced, then
+   Proceed. (The public page https://little-noizes.github.io/ESpheraVison/
+   will also get a box for typing the numbers once it has been updated.)
+
+4. The page shows "Map (PWD): 7 a second". Press Start live map and allow
+   see-through and hand tracking.
+
+5. Take three points. A panel floats straight ahead of you, just above the
+   middle of your view. It follows your head and says which point is next:
+     Step 1: the very top of the ZYLIA,
+     Step 2: the wall straight ahead of the red dot, at mic height,
+     Step 3: the same wall about 1 m to one side.
+   Every point is taken the same way:
+     a. Put your RIGHT index finger on the point and KEEP IT THERE. A dot
+        sits on the fingertip: blue while it moves, green once it is still.
+     b. With your LEFT hand, make one quick pinch (thumb and index finger
+        together, palm away from you).
+     c. Keep the right finger still until the panel shows the next step.
+        The panel says "Point taken" and the headset gives a short tone.
+   If the finger was moving the panel says "Not taken": try again.
+   (Controllers also work: front of the right controller on the point, left
+   trigger to confirm. Left-handed: add ?probe=left to the address.)
+
+6. The map appears on the wall. White cross = hotspot. The ring round it is
+   the pass mark (5 degrees). The small globe on the mic shows the whole map,
+   in case the loudest direction is not on this wall.
+
+   You can walk around. Only the mic has to stay where it is. If the mic is
+   moved, hold a pinch for 2 seconds and take the three points again.
+
+7. To check a position: right index finger on the loudspeaker, keep it
+   there, one quick pinch with the left hand. The panel reads how far the
+   hotspot is from that point, in cm and degrees.
+
+8. To finish: palm-up pinch (or the controller's menu button) to leave
+   see-through. The results are listed on the page, with a Copy button.
+   Close the helper window on the computer.
+
+Gate for this step (roadmap 13.5, Step 2)
+-----------------------------------------
+Small loudspeaker against the wall at three positions:
+- hotspot centre within 13 cm of the loudspeaker (5 degrees at 1.5 m) and it
+  stays there as you walk 2 m to each side;
+- lag under 200 ms (the page shows the age of each map on arrival; that is
+  the network part only, see Limits);
+- no audio dropouts in Reaper over 30 minutes with the stream running;
+- Reaper keeps running if the helper is closed or the headset drops off.
+
+If something is wrong
+---------------------
+- Helper says "no map for 1.5 s": the ESpheraVision window is closed, or no
+  sound is reaching the track (arm the track, input monitoring on).
+- Page will not load in the headset: headset and computer on different
+  networks, the firewall question was answered No (allow the program under
+  Windows Security > Firewall > Allow an app), or office or guest Wi-Fi that
+  stops devices seeing each other. A phone hotspot is a good fallback.
+- Page loads but Start live map is grey: the line under the buttons says why.
+- "Two plug-in windows are sending": close one ESpheraVision window.
+- Reaper crashes when SPARTA PowerMap and ESpheraVision are on the same
+  track: known issue. In the FX browser right-click ESpheraVision > Run as >
+  Separate process (INSTALL.txt).
+- The address changes when the computer joins another network. The helper
+  then makes a new certificate, and the browser asks once more.
+
+Limits of this step
+-------------------
+- The map is the plug-in's 0 to 1 picture, so there is always a brightest
+  spot, even in a quiet room. The background gate (Phase 2) fixes that.
+- One flat vertical wall. Floor, ceiling and other walls come later (6b).
+- The plug-in window must stay open.
+- Registration is redone each time see-through mode starts.
+- The age shown on the page is from the helper to the headset. The plug-in's
+  own analysis and its 140 ms refresh come on top of that.
+
+For anyone with Python instead of the packed program
+----------------------------------------------------
+    python -m pip install cryptography
+    python quest/helper/esv_quest_helper.py          (from a copy of the repository)
+    python quest/helper/esv_quest_helper.py --demo   (made-up map, no plug-in needed)
+
+Free software under the GNU GPL v3. No warranty. Research tool, not a
+certified measurement instrument.
+Source code: https://github.com/Little-Noizes/ESpheraVison

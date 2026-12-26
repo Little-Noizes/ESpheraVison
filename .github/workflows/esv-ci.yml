@@ -1,17 +1,22 @@
 # ESpheraVision automatic builds.
 #
-#   maths-tests-linux : builds the plug-in's core and runs the offline tests (tests/README.md)
-#   quest-page-tests  : tests the Quest see-through web page (quest/README.md): the geometry,
-#                       then the page itself in Chrome with an emulated Quest 3. No headset.
-#   plugin-windows    : builds ESpheraVision.vst3 for 64-bit Windows, attaches it to the run,
-#                       loads it in a test host (pluginval) and runs the offline tests
-#                       again with the same maths library the plug-in uses
+#   maths-tests-linux : builds the plug-in's core and map stream and runs the offline tests
+#                       (tests/README.md)
+#   quest-page-tests  : tests the Quest see-through web page and its helper program
+#                       (quest/README.md): the geometry and stream maths, the helper, then the
+#                       page itself in Chrome with an emulated Quest 3, including the live map
+#                       end to end through the helper. No headset.
+#   plugin-windows    : builds ESpheraVision.vst3 for 64-bit Windows and the Quest helper
+#                       program, attaches both to the run, loads the plug-in in a test host
+#                       (pluginval) and runs the offline tests again with the same maths
+#                       library the plug-in uses
 #
 # Runs for every pull request and for every push to main. A phase branch is
 # built through its pull request, so open the pull request first.
 #
 # To get a build: open the run under the repository's "Actions" tab and
 # download the "ESpheraVision-VST3-Windows-..." file at the bottom of the page.
+# It holds the plug-in (INSTALL.txt) and the Quest helper (QUEST-LIVE-MAP.txt).
 # Install steps are in docs/ESpheraVision/README.md.
 name: ESpheraVision CI
 
@@ -54,7 +59,7 @@ jobs:
       - name: Show the numbers each test prints
         if: always()
         run: |
-          for t in test_zylia_bands test_grid_stats test_orientation; do
+          for t in test_zylia_bands test_grid_stats test_orientation test_stream; do
             echo "=== $t"
             ./build-tests/$t || true
           done
@@ -69,17 +74,21 @@ jobs:
         with:
           node-version: 22
 
-      - name: Geometry tests
+      - name: Geometry and map stream tests
         working-directory: quest
         run: npm test
 
-      - name: Install the headset emulator and the browser driver
+      - name: Install the headset emulator, the browser driver and the helper's one dependency
         working-directory: quest
         run: |
           npm ci
-          python3 -m pip install --user playwright
+          python3 -m pip install --user playwright cryptography
 
-      - name: Page tests in Chrome with an emulated Quest 3
+      - name: Helper program tests
+        working-directory: quest
+        run: python3 helper/test_helper.py
+
+      - name: Page tests in Chrome with an emulated Quest 3 (registration, live map, helper end to end)
         working-directory: quest
         run: python3 tests/run_browser_tests.py --chrome "$(which google-chrome)"
 
@@ -105,9 +114,11 @@ jobs:
         with:
           submodules: recursive
 
+      # Restore and save are separate steps, so that the OpenBLAS build is kept
+      # even when a later step of this job fails.
       - name: Restore OpenBLAS from cache
         id: openblas-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: deps/openblas
           key: openblas-${{ env.OPENBLAS_TAG }}-vs2022-x64-static-nothread-v1
@@ -128,6 +139,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "OpenBLAS build failed" }
           cmake --install deps/openblas-build --config Release
           if ($LASTEXITCODE -ne 0) { throw "OpenBLAS install failed" }
+
+      - name: Save OpenBLAS to cache
+        if: steps.openblas-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: deps/openblas
+          key: openblas-${{ env.OPENBLAS_TAG }}-vs2022-x64-static-nothread-v1
 
       - name: Locate OpenBLAS
         shell: pwsh
@@ -168,7 +186,44 @@ jobs:
           Get-ChildItem -Recurse out | ForEach-Object { "{0,12}  {1}" -f $_.Length, $_.FullName }
           "ESV_VST3=$($vst3.FullName -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Attach the plug-in to this run
+      # The Quest helper (quest/helper) passes the plug-in's map to the headset's browser.
+      # It is a Python script. Here it is packed with its own copy of Python and the web page
+      # into a folder with one program in it, so the computer needs no Python installed.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Quest helper tests (Windows)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller cryptography
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+          python quest/helper/test_helper.py
+          if ($LASTEXITCODE -ne 0) { throw "Quest helper tests failed on Windows" }
+
+      - name: Build the Quest helper program
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage/page | Out-Null
+          Copy-Item quest/index.html, quest/app.js, quest/geometry.js, quest/stream.js stage/page/
+          Copy-Item -Recurse quest/vendor stage/page/
+          python -m PyInstaller --noconfirm --clean --onedir --console --name ESpheraVisionQuestHelper `
+            --add-data "stage/page;page" --distpath helper-dist --workpath helper-build `
+            quest/helper/esv_quest_helper.py
+          if ($LASTEXITCODE -ne 0) { throw "Packing the Quest helper failed" }
+          $exe = "helper-dist/ESpheraVisionQuestHelper/ESpheraVisionQuestHelper.exe"
+          & $exe --version
+          & $exe --selftest
+          if ($LASTEXITCODE -ne 0) { throw "The packed Quest helper failed its self test" }
+          Copy-Item -Recurse helper-dist/ESpheraVisionQuestHelper out/QuestHelper
+          python quest/helper/collect_licences.py out/QuestHelper/licences
+          if ($LASTEXITCODE -ne 0) { throw "Collecting the licence texts failed" }
+          Copy-Item quest/helper/THIRD-PARTY.txt out/QuestHelper/THIRD-PARTY.txt
+          Copy-Item docs/ESpheraVision/QUEST-LIVE-MAP.txt out/QUEST-LIVE-MAP.txt
+          "{0:N1} MB in out/QuestHelper" -f ((Get-ChildItem -Recurse out/QuestHelper | Measure-Object Length -Sum).Sum / 1MB)
+
+      - name: Attach the plug-in and the Quest helper to this run
         uses: actions/upload-artifact@v4
         with:
           name: ESpheraVision-VST3-Windows-${{ github.sha }}
@@ -191,20 +246,94 @@ jobs:
             "--strictness-level", "5", "--timeout-ms", "300000",
             "--output-dir", "pluginval-logs", "--validate", "`"$env:ESV_VST3`"")
           "pluginval exit code: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { throw "pluginval reported problems (see the pluginval log attached to this run)" }
+          "PLUGINVAL_EXE=$($exe -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if ($p.ExitCode -ne 0) {
+            Get-ChildItem -Recurse pluginval-logs -File -ErrorAction SilentlyContinue | ForEach-Object { "=== $($_.FullName)"; Get-Content $_.FullName -Tail 60 }
+            throw "pluginval reported problems (exit code $($p.ExitCode); -1073741819 is an access violation, a crash)"
+          }
+
+      # Stability check, added 26 Dec 2026. pluginval picks a new random seed each time, and one
+      # run of the load test above crashed at the end of its last test (access violation) when
+      # the run before it, of the same plug-in code, had passed. This step repeats the load test:
+      #   A  ESpheraVision as built
+      #   B  ESpheraVision with its map stream switched off (ESV_STREAM_PORT=0)
+      #   C  stock SPARTA PowerMap built from the same tree with the same OpenBLAS
+      # History:
+      #   21 runs each, stream as first written: A 20 passed (one heap corruption at the same
+      #   place), B 21, C 21. With the first crash: 2 failures in 23 runs with the stream on,
+      #   none in 42 without.
+      #   The stream then stopped shutting Windows networking down when a plug-in window closes
+      #   (esv_stream.c, commit 43b5ea7). 41 runs each after that: A 41, B 41, C 41.
+      # A must pass every time, or the build fails. B and C are for comparison and only report.
+      - name: Build stock SPARTA PowerMap from the same tree (for the stability comparison)
+        if: always()
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target sparta_powermap_VST3 --parallel
+          $pm = Get-ChildItem -Recurse build -Directory -Filter "sparta_powermap.vst3" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($pm) { "PM_VST3=$($pm.FullName -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 } else { "stock PowerMap was not built" }
+          exit 0
+
+      - name: Stability check, load test repeated
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = $env:PLUGINVAL_EXE
+          if (-not $exe) { $exe = (Get-ChildItem -Recurse pluginval -Filter pluginval.exe | Select-Object -First 1).FullName }
+          if (-not $exe) { "pluginval not found, nothing to do"; exit 0 }
+          $repeats = 10
+          $failedA = 0
+          $fixedSeeds = @("0x5d3e13f")      # the seed of the run that crashed on 26 Dec 2026
+          $summary = @()
+          function Repeat-LoadTest($label, $plugin, $streamOff) {
+            if (-not $plugin) { "=== $label : plug-in not available"; return }
+            if ($streamOff) { $env:ESV_STREAM_PORT = "0" } else { Remove-Item Env:ESV_STREAM_PORT -ErrorAction SilentlyContinue }
+            $dir = "stability/$label"
+            New-Item -ItemType Directory -Force $dir | Out-Null
+            $bad = @()
+            $seeds = @($fixedSeeds) + (1..$repeats | ForEach-Object { "0x{0:x}" -f (Get-Random -Minimum 1 -Maximum 2000000000) })
+            $i = 0
+            foreach ($seed in $seeds) {
+              $i++
+              $out = "$dir/run-$i.txt"
+              $p = Start-Process -FilePath $exe -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError "$dir/err-$i.txt" -ArgumentList @(
+                "--strictness-level", "5", "--timeout-ms", "300000", "--seed", $seed,
+                "--output-dir", "$dir/logs", "--validate", "`"$plugin`"")
+              if ($p.ExitCode -ne 0) {
+                $last = (Get-Content $out -ErrorAction SilentlyContinue | Where-Object { $_ -match "Starting tests in|Completed tests in|FAILED|!!!" } | Select-Object -Last 2) -join " | "
+                $bad += "seed $seed exit $($p.ExitCode) : $last"
+              }
+            }
+            Remove-Item Env:ESV_STREAM_PORT -ErrorAction SilentlyContinue
+            "=== $label : $($seeds.Count - $bad.Count) of $($seeds.Count) runs passed"
+            $bad | ForEach-Object { "    $_" }
+            if ($label -like "A-*") { $script:failedA = $bad.Count }
+            $script:summary += "$label : $($seeds.Count - $bad.Count) of $($seeds.Count) passed"
+          }
+          Repeat-LoadTest "A-ESpheraVision" $env:ESV_VST3 $false
+          Repeat-LoadTest "B-ESpheraVision-stream-off" $env:ESV_VST3 $true
+          Repeat-LoadTest "C-stock-PowerMap-same-build" $env:PM_VST3 $false
+          ""
+          "STABILITY SUMMARY"
+          $summary | ForEach-Object { "  $_" }
+          if ($failedA -gt 0) { throw "ESpheraVision crashed or failed in $failedA of the repeated load tests (seeds above)" }
+          exit 0
 
       - name: Attach the pluginval log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pluginval-log-${{ github.sha }}
-          path: pluginval-logs/
+          path: |
+            pluginval-logs/
+            stability/
           if-no-files-found: ignore
 
       # The same offline tests as the Linux job, but built with Visual Studio and
       # linked against the OpenBLAS the plug-in uses. Shows that the maths
       # (MVDR in particular) gives the right answers in the Windows build.
       - name: Maths tests with the plug-in's OpenBLAS (configure and build)
+        if: success() || failure()      # also when the load test above failed: they are independent
         shell: pwsh
         run: |
           cmake -S tests -B build-tests -G "Visual Studio 17 2022" -A x64 `
@@ -216,11 +345,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 
       - name: Maths tests with the plug-in's OpenBLAS (run)
+        if: success() || failure()
         shell: pwsh
         run: |
           ctest --test-dir build-tests -C Release --output-on-failure
           $failed = $LASTEXITCODE
-          foreach ($t in "test_zylia_bands", "test_grid_stats", "test_orientation") {
+          foreach ($t in "test_zylia_bands", "test_grid_stats", "test_orientation", "test_stream") {
             "=== $t"
             & "build-tests/Release/$t.exe"
           }

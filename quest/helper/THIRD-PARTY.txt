@@ -1,0 +1,26 @@
+ESpheraVision Quest helper: what the packed Windows program contains
+====================================================================
+
+The helper itself (esv_quest_helper.py) and the web page it serves are E-LAB's
+work, under the GNU GPL v3 or later. Source code:
+https://github.com/Little-Noizes/ESpheraVison , folder quest/
+
+The packed program (ESpheraVisionQuestHelper.exe and the _internal folder) also
+contains the software below, unchanged. The licence texts found on the build
+machine are in the "licences" folder next to this file.
+
+  Python, with its standard library                Python Software Foundation Licence v2
+      https://www.python.org
+  OpenSSL, as shipped inside Python and inside      Apache Licence 2.0
+  the cryptography package
+      https://www.openssl.org
+  cryptography (makes the https certificate)        Apache Licence 2.0 or BSD 3-Clause
+      https://github.com/pyca/cryptography
+  cffi and pycparser (used by cryptography)         MIT and BSD 3-Clause
+      https://github.com/python-cffi/cffi
+  PyInstaller start-up program (bootloader)         GPL v2 or later, with an exception that
+      https://pyinstaller.org                       allows packed programs under any licence
+  three.js r160 (3D drawing in the web page)        MIT
+      https://threejs.org
+
+No warranty. Research tool, not a certified measurement instrument.

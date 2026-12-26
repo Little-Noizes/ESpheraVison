@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ESpheraVision: Quest see-through registration test</title>
+<title>ESpheraVision: Quest see-through view</title>
 <link rel="icon" href="data:,">
 <style>
   :root { color-scheme: dark; }
@@ -13,33 +13,72 @@
   h2 { font-size: 20px; margin: 28px 0 8px; color: #9fd8ff; }
   p.sub { margin: 0 0 18px; color: #9aa7b4; }
   ol { padding-left: 24px; } li { margin: 6px 0; }
-  button { font: inherit; font-weight: 700; font-size: 22px; padding: 16px 28px; border-radius: 12px; border: 0; background: #35d07f; color: #06210f; cursor: pointer; }
+  button { font: inherit; font-weight: 700; font-size: 22px; padding: 16px 28px; border-radius: 12px; border: 0; background: #35d07f; color: #06210f; cursor: pointer; margin: 0 10px 10px 0; }
   button:disabled { background: #46505c; color: #9aa7b4; cursor: not-allowed; }
+  button.second { background: #2b3542; color: #e8eef4; font-weight: 600; }
   button.small { font-size: 16px; padding: 8px 14px; background: #2b3542; color: #e8eef4; font-weight: 500; }
-  #status { margin: 14px 0; min-height: 1.5em; color: #9fe0c0; }
-  #status.err { color: #ffb3b3; }
+  input { font: inherit; font-size: 22px; padding: 12px 14px; border-radius: 10px; border: 1px solid #46505c; background: #0b0e12; color: #e8eef4; width: 13em; max-width: 100%; margin: 0 10px 10px 0; }
+  #status, #liveStatus { margin: 8px 0; min-height: 1.5em; color: #9fe0c0; }
+  #status.err, #liveStatus.err { color: #ffb3b3; }
   pre { background: #0b0e12; border: 1px solid #2b3542; border-radius: 10px; padding: 14px; white-space: pre-wrap; font: 14px/1.45 ui-monospace, Consolas, monospace; }
-  table { border-collapse: collapse; } td, th { padding: 4px 14px 4px 0; text-align: left; }
+  table { border-collapse: collapse; } td, th { padding: 4px 14px 4px 0; text-align: left; vertical-align: top; }
   .note { color: #9aa7b4; font-size: 16px; }
   a { color: #9fd8ff; }
+  body.no-live .live-only, body.has-live .no-live-only { display: none; }
   #view { position: fixed; inset: 0; width: 100vw; height: 100vh; display: none; }
   body.presenting.sim #view { display: block; }
   body.sim main { position: relative; z-index: 2; background: rgba(18,22,28,0.78); max-width: none; margin: 0; padding: 10px 16px; font-size: 14px; }
-  body.sim main h1 { font-size: 18px; } body.sim main p.sub { margin-bottom: 4px; } body.sim #status { margin: 4px 0; }
-  body.sim main .hide-in-sim, body.sim #resultsWrap, body.sim #start { display: none; }
+  body.sim main h1 { font-size: 18px; } body.sim main p.sub { margin-bottom: 4px; } body.sim #status, body.sim #liveStatus { margin: 4px 0; }
+  body.sim main .hide-in-sim, body.sim #resultsWrap, body.sim #start, body.sim #startLive { display: none; }
 </style>
 </head>
-<body>
+<body class="no-live">
 <main>
-  <h1>ESpheraVision: Quest see-through registration test</h1>
-  <p class="sub">Roadmap Phase 6a, Step 1. No plug-in, no audio, no cable. <span id="version"></span></p>
+  <h1>ESpheraVision: Quest see-through view</h1>
+  <p class="sub">Roadmap Phase 6a. The sound map from the ZM-1, drawn on the real wall. <span id="version"></span></p>
 
-  <p><button id="start" disabled>Start see-through</button></p>
+  <p>
+    <button id="startLive" class="live-only" disabled>Start live map</button>
+    <button id="start" class="second" disabled>Start registration test</button>
+  </p>
   <div id="status">Checking this browser...</div>
-  <p class="note hide-in-sim">No headset to hand? <a href="?sim">See a preview</a> with made-up points.</p>
+  <div id="liveStatus" class="live-only"></div>
+  <p class="note hide-in-sim">No headset to hand? <a href="?sim">See a preview</a> with made-up points<span class="no-live-only">, or a <a href="?sim&amp;demo">preview of the live map</a> with a made-up hotspot</span>.</p>
+
+  <div class="hide-in-sim no-live-only">
+  <h2>Live map: open it from the computer</h2>
+  <p>The live map needs the helper program running on the computer that runs Reaper. The helper window shows an address made of numbers. Type it here once. It is remembered on this headset.</p>
+  <p><input id="pcAddress" inputmode="decimal" placeholder="192.168.1.23" autocomplete="off"><button id="openLive" class="second">Open live map</button></p>
+  <p class="note" id="addressNote">The browser will warn that the connection is not private. That is expected, because the computer makes its own certificate: choose Advanced, then Proceed.</p>
+  </div>
 
   <div class="hide-in-sim">
-  <h2>Before you start</h2>
+  <h2>In the headset: how to take a point</h2>
+  <p>A panel floats straight ahead of you, just above the middle of your view. It follows your head and says which point is next. Every point is taken the same way:</p>
+  <ol>
+    <li>Put your <b>right index finger</b> on the point and <b>keep it there</b>. A dot sits on the fingertip: blue while it moves, green once it is still.</li>
+    <li>With your <b>left hand</b>, make one quick pinch: thumb and index finger together, palm facing away from you.</li>
+    <li>Keep the right finger still until the panel shows the next step. The panel says <b>Point taken</b> and the headset gives a short tone.</li>
+  </ol>
+  <p class="note">If the finger was moving, the panel says <b>Not taken</b> and you try again. A palm-up pinch opens the headset menu, so keep the palm away from you. To start again at any time, hold a pinch for 2 seconds. Left-handed: add <code>?probe=left</code> to the address and swap the hands. Controllers also work: front of the right controller on the point, left trigger to confirm.</p>
+  </div>
+
+  <div class="hide-in-sim live-only">
+  <h2>Live map</h2>
+  <ol>
+    <li>Reaper: ESpheraVision window open on the ZM-1 track, map moving. The line above should say that maps are arriving.</li>
+    <li>ZM-1 about 1.5 m from the wall, red dot facing the wall. Play noise through the loudspeaker on the far side, or hold it against the wall.</li>
+    <li>Press <b>Start live map</b>. Take three points, as the panel says: the top of the mic, the wall straight ahead of the red dot, then the same wall about 1 m to one side.</li>
+    <li>The map appears on the wall, with a white cross on the hotspot. The ring round the cross is the pass mark (5 degrees). A small globe on the mic shows the whole map, in case the loudest direction is not on this wall.</li>
+    <li>You can walk around. Only the mic has to stay where it is. If the mic is moved, hold a pinch for 2 seconds and take the three points again.</li>
+    <li>To check a position: right index finger on the loudspeaker, keep it there, one quick pinch with the left hand. The panel reads how far the hotspot is from that point.</li>
+    <li>Walk 2 m to each side. The hotspot should stay on the loudspeaker.</li>
+  </ol>
+  <p class="note">Colours run blue, green, yellow, red from low to high. Only the upper part of the map is drawn on the wall (option <code>?floor=0.7</code>). The map is the plug-in's 0 to 1 picture, so there is always a brightest spot, even in a quiet room.</p>
+  </div>
+
+  <div class="hide-in-sim">
+  <h2>Registration test: before you start</h2>
   <ol>
     <li>Stand the ZM-1 about 1.5 m from a flat wall, red dot facing the wall and square to it. Measure the distance <b>d</b> from the middle of the mic to the wall.</li>
     <li>Tape four marks on the wall:
@@ -51,19 +90,18 @@
         <tr><td>U</td><td>d &times; 0.364 above C</td><td>0.55 m</td></tr>
       </table>
     </li>
-    <li>Press <b>Start see-through</b> and follow the small panel that floats to your left, just below eye level.</li>
+    <li>Press <b>Start registration test</b> and follow the panel that floats straight ahead, just above the middle of your view.</li>
   </ol>
 
-  <h2>In the headset</h2>
+  <h2>Registration test: in the headset</h2>
   <ol>
-    <li>The <b>blue dot</b> is the measuring point. It sits on your right index fingertip, or on the front of the right controller.</li>
-    <li>Put the blue dot on the top of the mic, then on mark C, then on the wall about 1 m to one side. Confirm each one by pulling a trigger or pinching (either hand). When pinching, keep the palm facing away from you: a palm-up pinch opens the headset menu.</li>
+    <li>Take three points, as the panel says: the top of the mic, mark C, then the same wall about 1 m to one side (at least 0.3 m).</li>
     <li>Four spots appear on the wall. Each taped mark should sit inside its white ring (4 cm radius).</li>
-    <li>Put the blue dot on each taped mark and confirm. The panel shows the miss in centimetres.</li>
+    <li>Take a point on each taped mark. The panel shows the miss in centimetres.</li>
     <li>Walk 2 m to each side. The spots should stay on the marks.</li>
-    <li>To start again, hold the trigger or pinch for 2 seconds. To finish, leave see-through mode with the headset's menu button. The results are listed below.</li>
+    <li>To finish, leave see-through mode with the headset's menu button (or a palm-up pinch). The results are listed below.</li>
   </ol>
-  <p class="note">Registration has to be repeated each time see-through mode is started. Options for testing: add <code>?probe=left</code> for a left-handed measuring point, <code>?r=0.05</code> for the distance in metres from the top of the mic to its middle, <code>?tol=0.04</code> for the pass radius.</p>
+  <p class="note">Registration has to be repeated each time see-through mode is started. Options: <code>?r=0.05</code> for the distance in metres from the top of the mic to its middle, <code>?tol=0.04</code> for the pass radius, <code>?pup=16</code> to move the panel up or down (degrees above the middle of the view, negative for below), <code>?pdist=0.7</code> for its distance in metres, <code>?beep=0</code> for no tone.</p>
   </div>
 
   <div id="resultsWrap" hidden>
@@ -72,7 +110,7 @@
     <button id="copy" class="small">Copy results</button>
   </div>
 
-  <p class="note hide-in-sim">Source: <a href="https://github.com/Little-Noizes/ESpheraVison">github.com/Little-Noizes/ESpheraVison</a>, folder <code>quest/</code>. GPL v3. Uses three.js (MIT). This page sends nothing anywhere: results stay in this browser.</p>
+  <p class="note hide-in-sim">Source: <a href="https://github.com/Little-Noizes/ESpheraVison">github.com/Little-Noizes/ESpheraVison</a>, folder <code>quest/</code>. GPL v3. Uses three.js (MIT). The page sends nothing to the internet. Results stay in this browser, and the live map comes from the computer on the same network.</p>
 </main>
 <script type="module" src="./app.js"></script>
 </body>

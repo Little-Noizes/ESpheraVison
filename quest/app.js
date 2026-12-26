@@ -1,70 +1,133 @@
 /*
- * ESpheraVision, Quest see-through viewer. Roadmap Phase 6a, Step 1: registration test.
+ * ESpheraVision, Quest see-through viewer. Roadmap Phase 6a.
+ *   Step 1: registration test (fixed test spots on the wall).
+ *   Step 2: live map (the plug-in's map drawn on the wall).
  *
  * What this page does
  *   1. Opens the Quest browser's see-through mode (WebXR "immersive-ar"). The page only
  *      draws on a transparent background. The headset supplies the view of the room.
  *   2. Registers the ZM-1 in the room from three touched points (see geometry.js).
- *   3. Draws four test spots on the wall at known map directions and lets the user
- *      touch taped marks to read the error in centimetres.
- *
- * No plug-in, no audio and no network link are involved in Step 1.
+ *   3. Registration test: draws four test spots on the wall at known map directions and
+ *      lets the user touch taped marks to read the error in centimetres.
+ *   4. Live map: colours each point of the wall by the map value in the direction from the
+ *      mic to that point, marks the hotspot, and lets the user touch the loudspeaker to
+ *      read how far the hotspot is from it. The map comes from the helper program on the
+ *      computer (quest/helper), which gets it from the plug-in window. See stream.js.
  *
  * Controls
- *   Blue dot  = the measuring point: right index fingertip, or the front of the right
+ *   The dot   = the measuring point: right index fingertip, or the front of the right
  *               controller (the origin of its pointing ray). "?probe=left" swaps hands.
- *   Confirm   = pull a trigger or pinch, either hand. The point is the average of the
- *               blue dot over the 0.3 s before the press, so the press itself does not move it.
- *   Start again = hold the trigger or pinch for 1.5 s.
+ *               Blue while it moves, green once it has been held still (ready to confirm).
+ *   Confirm   = one quick pinch with the OTHER hand, or a trigger.
+ *               The point taken is where the dot was last held still before the press
+ *               (geometry.js, stablePoint), so the press itself does not move it.
+ *   Start again = hold the trigger or pinch for 2 s.
+ *   The panel = floats straight ahead, just above the middle of the view, and follows the
+ *               head (geometry.js, panelTarget). It was to one side until 0.2.0, which put it
+ *               out of view on the headset.
  *
  * URL options
  *   ?r=0.05     distance in metres from the top of the mic to its centre
- *   ?tol=0.04   pass radius in metres
+ *   ?tol=0.04   registration test: pass radius in metres
+ *   ?pass=5     live map: pass mark in degrees between the hotspot and the touched point
+ *   ?floor=0.7  live map: map values below this (0..1) are not drawn on the wall
+ *   ?alpha=0.8  live map: how solid the colours are, 0..1
+ *   ?globe=0    live map: hide the small globe around the mic
  *   ?tip=0.00   moves the controller's blue dot forward along its ray, metres
  *   ?probe=left use the left hand or controller as the measuring point
+ *   ?pup=16     panel: degrees above the middle of the view (negative = below)
+ *   ?pdist=0.7  panel: metres from the head
+ *   ?beep=0     no confirmation sound when a point is taken
  *   ?sim        preview with made-up points, no headset needed
+ *   ?demo       live map with a made-up moving hotspot, no helper needed (?demo=20,10 fixes it
+ *               at azimuth 20 deg left, elevation 10 deg up)
+ *   ?test       start with the registration test even when the helper is there
  */
 import * as THREE from './vendor/three/three.module.min.js';
-import { register, testSpots, checkPoint } from './geometry.js';
+import { register, testSpots, checkPoint, stablePoint, direction, hitWall, wallCoords, projectToWall, azEl, landsOnWall, panelTarget, angleSeen, panelStep } from './geometry.js';
+import { parseMessage, findPeak, angleBetween, demoCells, ClockSync, median, MAP_MODES } from './stream.js';
 
-const VERSION = '0.1.0';
-const BUILD = '24 Dec 2026';
+const VERSION = '0.2.2';
+const BUILD = '26 Dec 2026';
 
 const query = new URLSearchParams(location.search);
 const numParam = (k, d) => { const v = parseFloat(query.get(k)); return Number.isFinite(v) ? v : d; };
 const MIC_RADIUS = numParam('r', 0.05);
 const TOL = numParam('tol', 0.04);
+const PASS_DEG = numParam('pass', 5);
+const FLOOR = Math.min(0.98, Math.max(0, numParam('floor', 0.7)));
+const ALPHA = Math.min(1, Math.max(0.05, numParam('alpha', 0.8)));
+const GLOBE = query.get('globe') !== '0';
 const TIP = numParam('tip', 0.0);
 const PROBE = query.get('probe') === 'left' ? 'left' : 'right';
 const SIM = query.has('sim');
-const HOLD_MS = 1500;
-const PANEL_SIDE_RAD = 32 * Math.PI / 180;
+const DEMO = query.has('demo');
+const DEMO_FIXED = (() => {
+  const m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(query.get('demo') || '');
+  return m ? { az: parseFloat(m[1]), el: parseFloat(m[2]) } : null;
+})();
+const HOLD_MS = 2000;
+const PANEL_UP_DEG = Math.min(40, Math.max(-40, numParam('pup', 16)));
+const PANEL_DIST = Math.min(2, Math.max(0.4, numParam('pdist', 0.7)));
+const PANEL_FREE_DEG = 10;       // the panel stays put until it is this far from where it should be
+const PANEL_W = 0.46, PANEL_H = 0.3055;   // metres; same shape as its 1024 x 680 drawing
+const BEEP = query.get('beep') !== '0';
+const TOUCH_STEPS = ['micTop', 'wallAhead', 'wallSecond'];
+const OTHER = PROBE === 'right' ? 'left' : 'right';
+const WALL_HALF_WIDTH = 2.5, WALL_TOP = 3.0;
+
+const DOT_MOVING = 0x00e5ff, DOT_READY = 0x35d07f;
 
 const $ = (id) => document.getElementById(id);
 const V = (a) => new THREE.Vector3(a[0], a[1], a[2]);
 const fmt = (x, n = 2) => (Number.isFinite(x) ? x.toFixed(n) : 'n/a');
+const pageNow = () => performance.timeOrigin + performance.now();
 
 /* ------------------------------------------------------------------ state */
 
 let renderer, scene, camera;
-let state = 'idle';            // idle | micTop | wallAhead | wallSecond | show
+let runMode = 'test';          // test | live : what the session shows after registration
+let state = 'idle';            // idle | micTop | wallAhead | wallSecond | show | live
 let pts = {};                  // touched points, plain [x, y, z]
 let reg = null;                // result of geometry.register
 let spots = [];                // result of geometry.testSpots
-let checks = [];               // results of geometry.checkPoint
+let checks = [];               // registration test: results of geometry.checkPoint
+let liveChecks = [];           // live map: touched point against the hotspot
 let message = '';              // one-line notice on the panel
-let probeKind = 'none';        // what the blue dot is attached to
+let probeKind = 'none';        // what the dot is attached to
+let probeReady = false;        // the dot has been held still: a press now takes a good point
+let moving = 0;                // presses refused in a row at this step because the hand was moving
+let flash = null;              // { text, ok, until }: short notice across the top of the panel
+let audio = null;              // for the confirmation sound
 let press = null;              // { t0, i, snap }
 let panelDirty = true;
 let lastPanelDraw = 0;
+let helperPresent = false;     // this page is being served by the helper program
 
 const controllers = [], hands = [], inputInfo = [null, null];
-const probeBuf = [];           // recent blue dot positions, { t, p: Vector3 }
+const probeBuf = [];           // recent blue dot positions, { t, p: [x, y, z] }
 const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpC = new THREE.Vector3();
 
 let probeDot, markers, wallGroup, panel, panelCanvas, panelTex;
-let panelPlaced = false, panelFollowing = false;
+let panelPlaced = false, panelFollowing = false, panelHeading = null;
 let lastFrameT = 0;
+let frameMs = 14;              // time between frames, averaged (14 ms = 72 a second)
+let lastStill = null;          // { t, p }: where and when the dot was last seen held still
+
+/* the map stream */
+const stream = {
+  ws: null, wanted: false, connected: false, everConnected: false,
+  frames: 0, map: null, lastArrive: 0, arrivals: [], delays: [],
+  status: null, clock: new ClockSync(), pingTimer: 0, retryTimer: 0, demoTimer: 0, error: '',
+};
+/* what is drawn for the live map */
+const live = {
+  tex: null, texData: null, texW: 0, texH: 0, materials: [],
+  wallMesh: null, globe: null, marker: null,
+  peak: null,          // hotspot on the wall: { az, el, value, p, x, h }
+  peakAll: null,       // loudest direction anywhere: { az, el, value }
+  history: [],         // recent hotspots on the wall, { t, d: [x, y, z] unit vector in the world }
+};
 
 /* ------------------------------------------------------------ page set-up */
 
@@ -101,9 +164,9 @@ function initRenderer() {
 
   // blue dot
   probeDot = new THREE.Group();
-  probeDot.add(new THREE.Mesh(new THREE.SphereGeometry(0.004, 16, 12), new THREE.MeshBasicMaterial({ color: 0x00e5ff })));
+  probeDot.add(new THREE.Mesh(new THREE.SphereGeometry(0.004, 16, 12), new THREE.MeshBasicMaterial({ color: DOT_MOVING })));
   probeDot.add(new THREE.Mesh(new THREE.SphereGeometry(0.012, 16, 12),
-    new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.3, depthWrite: false })));
+    new THREE.MeshBasicMaterial({ color: DOT_MOVING, transparent: true, opacity: 0.3, depthWrite: false })));
   probeDot.visible = false;
   scene.add(probeDot);
 
@@ -112,10 +175,10 @@ function initRenderer() {
 
   // instruction panel
   panelCanvas = document.createElement('canvas');
-  panelCanvas.width = 1024; panelCanvas.height = 640;
+  panelCanvas.width = 1024; panelCanvas.height = 680;
   panelTex = new THREE.CanvasTexture(panelCanvas);
   panelTex.colorSpace = THREE.SRGBColorSpace;
-  panel = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.275),
+  panel = new THREE.Mesh(new THREE.PlaneGeometry(PANEL_W, PANEL_H),
     new THREE.MeshBasicMaterial({ map: panelTex, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
   panel.renderOrder = 10;
   scene.add(panel);
@@ -167,30 +230,55 @@ function probePosition(out) {
   return null;
 }
 
+// How long the dot must have stayed put to count as still: 150 ms, or three frames if the
+// headset is drawing slowly. With too few frames inside the time, stillness could never be seen
+// and every press would be refused as "moving".
+const stillWindow = () => Math.min(450, Math.max(150, 3 * frameMs));
+
 function trackProbe(now) {
   const kind = probePosition(tmpA);
   if (kind) {
     probeDot.position.copy(tmpA);
     probeDot.visible = true;
-    probeBuf.push({ t: now, p: tmpA.clone() });
+    probeBuf.push({ t: now, p: [tmpA.x, tmpA.y, tmpA.z] });
   } else {
     probeDot.visible = false;
   }
-  while (probeBuf.length && now - probeBuf[0].t > 600) probeBuf.shift();
+  while (probeBuf.length && now - probeBuf[0].t > 1300) probeBuf.shift();
   const k = kind || 'none';
   if (k !== probeKind) { probeKind = k; panelDirty = true; }
+  // Green = held still just now, so a press takes a good point. Same rule as the press itself.
+  // Once green it stays green until the dot has moved 6 mm from where it settled, so one slow
+  // frame (which leaves too few positions to judge by) does not flick it back to blue.
+  const sp = kind ? stablePoint(probeBuf, now, { skip: 0, maxAge: 400 + stillWindow(), window: stillWindow() }) : null;
+  if (sp && sp.still && sp.age <= Math.max(60, 1.5 * frameMs)) lastStill = { t: now, p: sp.p };
+  const ready = !!(kind && lastStill && now - lastStill.t <= 400
+    && Math.hypot(tmpA.x - lastStill.p[0], tmpA.y - lastStill.p[1], tmpA.z - lastStill.p[2]) <= 0.006);
+  if (!ready && lastStill && now - lastStill.t > 400) lastStill = null;
+  if (ready !== probeReady) {
+    probeReady = ready; panelDirty = true;
+    for (const o of probeDot.children) o.material.color.setHex(ready ? DOT_READY : DOT_MOVING);
+  }
 }
 
-// Average of the blue dot over the 0.3 s before the press (skipping the last 60 ms).
-function snapshotProbe(now) {
-  const sum = new THREE.Vector3(); let n = 0;
-  for (const e of probeBuf) {
-    const age = now - e.t;
-    if (age >= 60 && age <= 300) { sum.add(e.p); n++; }
-  }
-  if (n > 0) return sum.multiplyScalar(1 / n);
-  if (probeBuf.length && now - probeBuf[probeBuf.length - 1].t < 300) return probeBuf[probeBuf.length - 1].p.clone();
-  return null;
+// A short tone from the headset when a point is taken (higher) or refused (lower).
+function beep(ok) {
+  if (!BEEP || !audio) return;
+  try {
+    if (audio.state === 'suspended') audio.resume();
+    const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+    o.frequency.value = ok ? 880 : 240;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.12, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + (ok ? 0.09 : 0.2));
+    o.connect(g); g.connect(audio.destination);
+    o.start(t); o.stop(t + 0.25);
+  } catch (e) { /* no sound is not a fault */ }
+}
+
+function showFlash(text, ok = true) {
+  flash = { text, ok, until: performance.now() + 1600 };
+  panelDirty = true;
 }
 
 /* ------------------------------------------------------ confirm and hold */
@@ -198,7 +286,7 @@ function snapshotProbe(now) {
 function onSelectStart(i) {
   if (press || state === 'idle') return;
   const now = performance.now();
-  press = { t0: now, i, snap: snapshotProbe(now) };
+  press = { t0: now, i, snap: stablePoint(probeBuf, now, { window: stillWindow() }) };
 }
 
 function onSelectEnd(i) {
@@ -208,11 +296,25 @@ function onSelectEnd(i) {
   press = null;
   panelDirty = true;
   if (held >= HOLD_MS) { restart(); return; }
-  if (!snap) { message = 'No hand or controller seen. Hold it in view and try again.'; return; }
-  confirm([snap.x, snap.y, snap.z]);
+  if (!snap) { message = `No hand or controller seen. Hold your ${PROBE} hand in view and try again.`; beep(false); return; }
+  // In the three set-up steps a point taken on the move would put the whole map in the wrong
+  // place, so it is refused. After two refusals in a row the next one is taken, with a warning,
+  // so a hand the headset cannot track steadily does not block the set-up.
+  if (!snap.still && TOUCH_STEPS.includes(state) && moving < 2) {
+    moving++;
+    message = `Not taken: the ${PROBE} ${pointerWord()} was moving. Keep it on the point until the dot turns green, then ${pressWord()}.`;
+    showFlash('Not taken', false); beep(false);
+    return;
+  }
+  confirm(snap.p, snap.still);
 }
 
-function confirm(p) {
+const usingController = () => probeKind.includes('controller');
+const pointerWord = () => (usingController() ? 'controller' : 'finger');
+const pressWord = () => (usingController() ? 'pull the other trigger' : 'pinch with the other hand');
+
+function confirm(p, still = true) {
+  const before = state;
   message = '';
   if (state === 'micTop') {
     pts.micTop = p; addMarker(p, 'mic top'); state = 'wallAhead';
@@ -225,10 +327,16 @@ function confirm(p) {
       message = r.reason;
       if (r.step === 'wallAhead') { state = 'wallAhead'; trimMarkers(1); } else { state = 'wallSecond'; }
     } else {
-      reg = r; spots = testSpots(reg); checks = [];
+      reg = r; spots = testSpots(reg); checks = []; liveChecks = [];
       addMarker(p, 'wall');
-      buildWall();
-      state = 'show';
+      if (runMode === 'live') {
+        buildLive();
+        state = 'live';
+        if (stream.map) onMap(stream.map, false);
+      } else {
+        buildWall();
+        state = 'show';
+      }
       saveResults();
     }
   } else if (state === 'show') {
@@ -236,15 +344,38 @@ function confirm(p) {
     c.pass = c.d <= TOL;
     c.probe = probeKind;
     checks.push(c);
-    addCheckMarker(c, checks.length);
+    addCheckMarker(c.point, `${checks.length}: ${fmt(c.d * 100, 1)} cm`, c.pass);
     saveResults();
+  } else if (state === 'live') {
+    const c = liveCheck(p);
+    if (!c) { message = 'No hotspot on this wall just now. Try again when the map shows one.'; }
+    else {
+      c.probe = probeKind;
+      liveChecks.push(c);
+      addCheckMarker(c.point, `${liveChecks.length}: ${fmt(c.d * 100, 0)} cm, ${fmt(c.deg, 1)} deg`, c.pass);
+      saveResults();
+    }
   }
+  // say what happened: across the top of the panel, and with a tone (never during the live map,
+  // where the room should stay quiet)
+  if (TOUCH_STEPS.includes(before)) {
+    const taken = !message;
+    if (taken) moving = 0;
+    showFlash(taken ? `Point ${TOUCH_STEPS.indexOf(before) + 1} taken` : 'Not taken', taken);
+    beep(taken);
+  } else if (before === 'show') {
+    beep(true);
+  }
+  if (!still && !message && state !== 'idle') message = `The ${pointerWord()} was moving at the press, so this point may be off. Hold a pinch for 2 seconds to start again.`;
   panelDirty = true;
 }
 
 function restart() {
-  pts = {}; reg = null; spots = []; checks = []; message = '';
+  pts = {}; reg = null; spots = []; checks = []; liveChecks = []; message = '';
+  live.peak = null; live.history.length = 0;
   clearGroup(markers); clearGroup(wallGroup);
+  live.wallMesh = null; live.globe = null; live.marker = null; live.materials.length = 0;
+  moving = 0; flash = null;
   state = 'micTop';
   panelDirty = true;
 }
@@ -256,7 +387,10 @@ function clearGroup(g) {
     const o = g.children.pop();
     o.traverse((n) => {
       if (n.geometry) n.geometry.dispose();
-      if (n.material) { if (n.material.map) n.material.map.dispose(); n.material.dispose(); }
+      if (n.material) {
+        if (n.material.map && n.material.map !== live.tex) n.material.map.dispose();
+        n.material.dispose();
+      }
     });
   }
 }
@@ -315,13 +449,11 @@ function wallQuaternion() {
   return new THREE.Quaternion().setFromRotationMatrix(m);
 }
 
-function buildWall() {
-  clearGroup(wallGroup);
-  const quat = wallQuaternion();
-  const n = V(reg.wall.n), right = V(reg.wall.right);
-  const white = () => new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide });
+const white = () => new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide });
 
-  // faint 0.5 m grid on the wall, floor to 2.5 m, 2.5 m either side of the straight-ahead point
+// faint 0.5 m grid on the wall, floor to 2.5 m, 2.5 m either side of the straight-ahead point
+function addWallGrid() {
+  const n = V(reg.wall.n), right = V(reg.wall.right);
   const base = V(reg.wall.p); base.y = 0; base.addScaledVector(n, 0.001);
   const v = [];
   for (let x = -2.5; x <= 2.5001; x += 0.5) {
@@ -336,6 +468,24 @@ function buildWall() {
   const gg = new THREE.BufferGeometry();
   gg.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
   wallGroup.add(new THREE.LineSegments(gg, new THREE.LineBasicMaterial({ color: 0x9fd8ff, transparent: true, opacity: 0.35 })));
+}
+
+// the mic as registered: 5 cm wire ball, and a thin line to the straight-ahead point on the wall
+function addMicBall() {
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(MIC_RADIUS, 16, 10),
+    new THREE.MeshBasicMaterial({ color: 0x35d07f, wireframe: true, transparent: true, opacity: 0.6 }));
+  ball.position.copy(V(reg.mic)); wallGroup.add(ball);
+  if (spots.length) {
+    const lg = new THREE.BufferGeometry().setFromPoints([V(reg.mic), V(spots[0].p)]);
+    wallGroup.add(new THREE.Line(lg, new THREE.LineBasicMaterial({ color: 0x35d07f, transparent: true, opacity: 0.5 })));
+  }
+}
+
+function buildWall() {
+  clearGroup(wallGroup);
+  const quat = wallQuaternion();
+  const n = V(reg.wall.n);
+  addWallGrid();
 
   // test spots
   const heat = heatTexture();
@@ -354,39 +504,332 @@ function buildWall() {
     label.position.set(0, 0.2, 0.001); g.add(label);
     wallGroup.add(g);
   }
-
-  // the mic as registered: 5 cm wire ball, and a thin line to the 0 deg spot
-  const ball = new THREE.Mesh(new THREE.SphereGeometry(MIC_RADIUS, 16, 10),
-    new THREE.MeshBasicMaterial({ color: 0x35d07f, wireframe: true, transparent: true, opacity: 0.6 }));
-  ball.position.copy(V(reg.mic)); wallGroup.add(ball);
-  if (spots.length) {
-    const lg = new THREE.BufferGeometry().setFromPoints([V(reg.mic), V(spots[0].p)]);
-    wallGroup.add(new THREE.Line(lg, new THREE.LineBasicMaterial({ color: 0x35d07f, transparent: true, opacity: 0.5 })));
-  }
+  addMicBall();
 }
 
-function addCheckMarker(c, index) {
+function addCheckMarker(point, label, pass) {
   const g = new THREE.Group();
-  g.position.copy(V(c.point)).addScaledVector(V(reg.wall.n), 0.006);
+  g.position.copy(V(point)).addScaledVector(V(reg.wall.n), 0.006);
   g.quaternion.copy(wallQuaternion());
-  const col = c.pass ? 0x35d07f : 0xff4d6d;
+  const col = pass ? 0x35d07f : 0xff4d6d;
   const dot = new THREE.Mesh(new THREE.CircleGeometry(0.008, 24),
     new THREE.MeshBasicMaterial({ color: col, depthWrite: false, side: THREE.DoubleSide }));
   dot.renderOrder = 3; g.add(dot);
-  const t = textPlane(`${index}: ${fmt(c.d * 100, 1)} cm`, { w: 0.15, h: 0.04, px: 60, color: c.pass ? '#7dffb5' : '#ff9db0' });
+  const t = textPlane(label, { w: 0.19, h: 0.04, px: 56, color: pass ? '#7dffb5' : '#ff9db0' });
   t.position.set(0, -0.045, 0.001); g.add(t);
   wallGroup.add(g);
 }
 
+/* -------------------------------------------------------------- live map */
+
+// The map is drawn by asking, for every point of the surface: which direction is this point in,
+// seen from the mic? The colour is the map value in that direction. So the hotspot stays on the
+// wall wherever the viewer stands.
+const MAP_VERTEX = `
+  varying vec3 vWorld;
+  void main() {
+    vec4 w = modelMatrix * vec4(position, 1.0);
+    vWorld = w.xyz;
+    gl_Position = projectionMatrix * viewMatrix * w;
+  }`;
+const MAP_FRAGMENT = `
+  uniform sampler2D uMap;
+  uniform vec3 uMic, uF, uL, uU;      // mic position, and its front, left and up directions
+  uniform vec2 uFov;                  // the map's field of view, radians
+  uniform vec2 uHalfCell;             // half a map cell, in texture units
+  uniform float uFloor, uOpacity, uFull, uHas;
+  varying vec3 vWorld;
+  vec3 ramp(float s) {                // low to high: blue, green, yellow, red
+    vec3 c0 = vec3(0.0, 0.70, 1.0), c1 = vec3(0.10, 0.95, 0.30), c2 = vec3(1.0, 0.92, 0.0), c3 = vec3(1.0, 0.10, 0.0);
+    if (s < 0.35) return mix(c0, c1, s / 0.35);
+    if (s < 0.70) return mix(c1, c2, (s - 0.35) / 0.35);
+    return mix(c2, c3, (s - 0.70) / 0.30);
+  }
+  void main() {
+    if (uHas < 0.5) discard;
+    vec3 v = vWorld - uMic;
+    float fwd = dot(v, uF), lft = dot(v, uL), up = dot(v, uU);
+    float az = atan(lft, fwd);
+    float el = atan(up, length(vec2(fwd, lft)));
+    vec2 uv = vec2((az + 0.5 * uFov.x) / uFov.x, (el + 0.5 * uFov.y) / uFov.y);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) discard;
+    float val = texture2D(uMap, uv + uHalfCell).r;
+    float s = uFull > 0.5 ? val : clamp((val - uFloor) / max(1.0 - uFloor, 0.001), 0.0, 1.0);
+    // on the globe the quiet directions are nearly clear, so the globe does not hide the room
+    float a = uFull > 0.5 ? uOpacity * (0.07 + 0.93 * val * val) : uOpacity * smoothstep(0.0, 0.25, s);
+    if (a < 0.004) discard;
+    gl_FragColor = vec4(ramp(s), a);
+  }`;
+
+function ensureMapTexture(w, h) {
+  if (live.tex && live.texW === w && live.texH === h) return;
+  if (live.tex) live.tex.dispose();
+  live.texData = new Uint8Array(w * h * 4);
+  live.tex = new THREE.DataTexture(live.texData, w, h, THREE.RGBAFormat, THREE.UnsignedByteType);
+  live.tex.wrapS = THREE.RepeatWrapping;          // azimuth wraps round at the back
+  live.tex.wrapT = THREE.ClampToEdgeWrapping;
+  live.tex.magFilter = live.tex.minFilter = THREE.LinearFilter;
+  live.tex.generateMipmaps = false;
+  live.texW = w; live.texH = h;
+  for (const m of live.materials) { m.uniforms.uMap.value = live.tex; m.uniforms.uHalfCell.value.set(0.5 / w, 0.5 / h); }
+}
+
+function mapMaterial(full, opacity) {
+  if (!live.tex) ensureMapTexture(200, 100);
+  const m = new THREE.ShaderMaterial({
+    vertexShader: MAP_VERTEX, fragmentShader: MAP_FRAGMENT,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    uniforms: {
+      uMap: { value: live.tex },
+      uMic: { value: V(reg.mic) }, uF: { value: V(reg.f) }, uL: { value: V(reg.left) }, uU: { value: V(reg.up) },
+      uFov: { value: new THREE.Vector2(2 * Math.PI, Math.PI) },
+      uHalfCell: { value: new THREE.Vector2(0.5 / live.texW, 0.5 / live.texH) },
+      uFloor: { value: FLOOR }, uOpacity: { value: opacity }, uFull: { value: full ? 1 : 0 }, uHas: { value: stream.map ? 1 : 0 },
+    },
+  });
+  live.materials.push(m);
+  return m;
+}
+
+function buildLive() {
+  clearGroup(wallGroup);
+  live.materials.length = 0;
+  const quat = wallQuaternion();
+  const n = V(reg.wall.n);
+  addWallGrid();
+
+  // the wall: 5 m wide, floor to 3 m, a few millimetres proud of the real wall
+  const centre = V(reg.wall.p); centre.y = WALL_TOP / 2; centre.addScaledVector(n, 0.003);
+  live.wallMesh = new THREE.Mesh(new THREE.PlaneGeometry(2 * WALL_HALF_WIDTH, WALL_TOP), mapMaterial(false, ALPHA));
+  live.wallMesh.position.copy(centre); live.wallMesh.quaternion.copy(quat); live.wallMesh.renderOrder = 1;
+  wallGroup.add(live.wallMesh);
+
+  // a small globe round the mic showing the whole map, so a hotspot that is not on this wall can be seen
+  if (GLOBE) {
+    live.globe = new THREE.Mesh(new THREE.SphereGeometry(0.09, 48, 24), mapMaterial(true, 0.75));
+    live.globe.position.copy(V(reg.mic)); live.globe.renderOrder = 1;
+    wallGroup.add(live.globe);
+  }
+
+  // hotspot marker: cross and a ring at the pass mark
+  live.marker = new THREE.Group();
+  live.marker.quaternion.copy(quat);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.965, 1.035, 96), white()); ring.renderOrder = 2;
+  ring.userData.ring = true; live.marker.add(ring);
+  const hbar = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.004), white()); hbar.renderOrder = 2; live.marker.add(hbar);
+  const vbar = new THREE.Mesh(new THREE.PlaneGeometry(0.004, 0.16), white()); vbar.renderOrder = 2; live.marker.add(vbar);
+  live.marker.visible = false;
+  wallGroup.add(live.marker);
+  addMicBall();
+}
+
+// A new map has arrived (or the demo made one).
+function onMap(map, isNew = true) {
+  const now = performance.now();
+  stream.map = map;
+  if (isNew) {
+    stream.frames++;
+    stream.lastArrive = now;
+    stream.arrivals.push(now);
+    while (stream.arrivals.length && now - stream.arrivals[0] > 2000) stream.arrivals.shift();
+    const age = stream.clock.age(map.receivedMs, pageNow());
+    if (age !== null && map.receivedMs > 0) { stream.delays.push(age); if (stream.delays.length > 15) stream.delays.shift(); }
+  }
+  if (!renderer) return;
+
+  // texture
+  ensureMapTexture(map.width, map.height);
+  const d = live.texData, c = map.cells;
+  for (let i = 0, j = 0; i < c.length; i++, j += 4) { d[j] = d[j + 1] = d[j + 2] = c[i]; d[j + 3] = 255; }
+  live.tex.needsUpdate = true;
+  for (const m of live.materials) {
+    m.uniforms.uHas.value = 1;
+    m.uniforms.uFov.value.set(map.hfov * Math.PI / 180, map.vfov * Math.PI / 180);
+  }
+
+  // hotspot
+  if (reg) {
+    const all = findPeak(map);
+    live.peakAll = all;
+    const onWall = findPeak(map, { accept: (az, el) => landsOnWall(reg, az, el, { halfWidth: WALL_HALF_WIDTH, top: WALL_TOP }) });
+    // "on this wall" only counts if it is the loudest direction, or close to it
+    if (onWall && all && onWall.value >= 0.9 * all.value) {
+      const dir = direction(reg, onWall.az, onWall.el);
+      live.history.push({ t: now, d: dir });
+    }
+    while (live.history.length && now - live.history[0].t > 1000) live.history.shift();
+    live.peak = smoothedPeak(now, 700);
+    if (live.peak && onWall) live.peak.value = onWall.value;
+  }
+  panelDirty = true;
+}
+
+// Average of the recent hotspot directions, as a point on the wall.
+function smoothedPeak(now, spanMs) {
+  let x = 0, y = 0, z = 0, n = 0;
+  for (const h of live.history) if (now - h.t <= spanMs) { x += h.d[0]; y += h.d[1]; z += h.d[2]; n++; }
+  if (!n || !reg) return null;
+  const l = Math.hypot(x, y, z);
+  if (l < 1e-9) return null;
+  const dir = [x / l, y / l, z / l];
+  const p = hitWall(reg, dir);
+  if (!p) return null;
+  const ae = azEl(reg, p), wc = wallCoords(reg, p);
+  return { az: ae.az, el: ae.el, p, x: wc.x, h: wc.h, range: Math.hypot(p[0] - reg.mic[0], p[1] - reg.mic[1], p[2] - reg.mic[2]), n };
+}
+
+function updateLiveMarker() {
+  if (!live.marker) return;
+  const stale = performance.now() - stream.lastArrive > 1500;
+  const pk = stale ? null : live.peak;
+  live.marker.visible = !!pk;
+  if (!pk) return;
+  live.marker.position.copy(V(pk.p)).addScaledVector(V(reg.wall.n), 0.005);
+  const r = pk.range * Math.tan(PASS_DEG * Math.PI / 180);
+  for (const o of live.marker.children) if (o.userData.ring) o.scale.setScalar(r);
+}
+
+// Touched point against the hotspot (average over the last second).
+function liveCheck(p) {
+  const pk = smoothedPeak(performance.now(), 1000);
+  if (!pk || performance.now() - stream.lastArrive > 1500) return null;
+  const { point, off } = projectToWall(reg, p);
+  const ae = azEl(reg, point);
+  const d = Math.hypot(point[0] - pk.p[0], point[1] - pk.p[1], point[2] - pk.p[2]);
+  const deg = angleBetween(ae.az, ae.el, pk.az, pk.el);
+  return { point, off, d, deg, pass: deg <= PASS_DEG, az: ae.az, el: ae.el, peakAz: pk.az, peakEl: pk.el, peakX: pk.x, peakH: pk.h, ...wallCoords(reg, point) };
+}
+
+/* ---------------------------------------------------------- map stream */
+
+function streamInfo() {
+  const now = performance.now();
+  const recent = stream.arrivals.filter((t) => now - t <= 2000);
+  const rate = recent.length >= 2 ? (recent.length - 1) * 1000 / (recent[recent.length - 1] - recent[0]) : 0;
+  const fresh = stream.frames > 0 && now - stream.lastArrive < 1500;
+  return {
+    demo: DEMO, connected: stream.connected, frames: stream.frames, fresh,
+    rate: fresh ? rate : 0, delayMs: median(stream.delays), rttMs: stream.clock.rtt,
+    mode: stream.map ? (MAP_MODES[stream.map.mode] || '') : '',
+    helper: stream.status,
+  };
+}
+
+function connectStream() {
+  stream.wanted = true;
+  if (DEMO) { startDemoMap(); return; }
+  if (stream.ws) return;
+  let ws;
+  try {
+    ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  } catch (e) { stream.error = String(e); scheduleReconnect(); return; }
+  ws.binaryType = 'arraybuffer';
+  stream.ws = ws;
+  ws.onopen = () => {
+    stream.connected = true; stream.everConnected = true; stream.error = ''; panelDirty = true;
+    const ping = () => { if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'ping', t0: pageNow() })); };
+    ping(); setTimeout(ping, 300); setTimeout(ping, 700);
+    stream.pingTimer = setInterval(ping, 2000);
+    refreshPageStatus();
+  };
+  ws.onmessage = (e) => {
+    if (typeof e.data === 'string') {
+      let m; try { m = JSON.parse(e.data); } catch (err) { return; }
+      if (m.type === 'pong') stream.clock.add(m.t0, pageNow(), m.ts);
+      else if (m.type === 'status') { stream.status = m; refreshPageStatus(); }
+      return;
+    }
+    const map = parseMessage(e.data);
+    if (!map.ok) { stream.error = map.reason; return; }
+    onMap(map);
+  };
+  ws.onclose = () => {
+    clearInterval(stream.pingTimer);
+    stream.ws = null; stream.connected = false; panelDirty = true;
+    refreshPageStatus();
+    scheduleReconnect();
+  };
+  ws.onerror = () => { stream.error = 'connection to the helper failed'; };
+}
+
+function scheduleReconnect() {
+  if (!stream.wanted || DEMO) return;
+  clearTimeout(stream.retryTimer);
+  stream.retryTimer = setTimeout(connectStream, 1000);
+}
+
+// ?demo: the page makes its own map, so the live view can be tried with no helper and no plug-in.
+function startDemoMap() {
+  if (stream.demoTimer) return;
+  const t0 = performance.now();
+  let frame = 0;
+  const tick = () => {
+    const t = (performance.now() - t0) / 1000;
+    const az = DEMO_FIXED ? DEMO_FIXED.az : 25 * Math.sin(2 * Math.PI * t / 16);
+    const el = DEMO_FIXED ? DEMO_FIXED.el : 5;
+    onMap({ ok: true, frame: ++frame, width: 200, height: 100, hfov: 360, vfov: 180, mode: 0, source: 0xDE30,
+      cells: demoCells(200, 100, az, el), receivedMs: 0, count: frame });
+  };
+  tick();
+  stream.demoTimer = setInterval(tick, 140);
+}
+
+function streamLine() {
+  const s = streamInfo();
+  if (s.demo) return { ok: true, text: 'Demo map, made up by this page. Not from the plug-in.' };
+  if (!s.connected) return { ok: false, text: stream.everConnected ? 'Lost the helper on the computer. Trying again...' : 'Connecting to the helper on the computer...' };
+  if (!s.fresh) return { ok: false, text: 'No map arriving. In Reaper, open the ESpheraVision window and check that sound reaches the track.' };
+  const helperDemo = s.helper && s.helper.demo;
+  const two = s.helper && s.helper.sources > 1 ? ' Two plug-in windows are sending.' : '';
+  const age = s.delayMs !== null ? `, ${fmt(Math.max(0, s.delayMs), 0)} ms old on arrival` : '';
+  return { ok: !two, text: `${helperDemo ? 'Helper demo map' : 'Map' + (s.mode ? ' (' + s.mode + ')' : '')}: ${fmt(s.rate, 1)} a second${age}.${two}` };
+}
+
+// the line under the buttons on the page itself (not in the headset)
+function refreshPageStatus() {
+  const el = $('liveStatus');
+  if (!el) return;
+  if (!helperPresent && !DEMO) { el.textContent = ''; return; }
+  const l = stream.wanted ? streamLine() : { ok: true, text: '' };
+  el.textContent = l.text;
+  el.className = l.ok ? '' : 'err';
+}
+
 /* ----------------------------------------------------------------- panel */
 
-const STEP_TEXT = {
-  idle: ['', ''],
-  micTop: ['1 of 3: the mic', 'Put the blue dot on the TOP of the ZM-1. Then pull a trigger or pinch.'],
-  wallAhead: ['2 of 3: straight ahead', 'Put the blue dot on wall mark C, straight ahead of the red dot. Then pull a trigger or pinch.'],
-  wallSecond: ['3 of 3: the wall', 'Put the blue dot on the same wall, about 1 m to one side. Then pull a trigger or pinch.'],
-  show: ['Check the spots', 'Put the blue dot on each taped mark and pull a trigger or pinch. Hold for 2 s to start again.'],
-};
+// The words on the panel. Written as numbered actions, hand by hand, after the first run on the
+// headset (26 Dec 2026) showed the earlier one-sentence steps were not clear enough.
+function stepText() {
+  const ctl = usingController();
+  const A = PROBE.toUpperCase(), B = OTHER.toUpperCase();
+  const put = ctl ? `Put the front of the ${A} controller` : `Put your ${A} index finger`;
+  const press = ctl ? `Pull the trigger of the ${B} controller once.` : `Make one quick pinch with your ${B} hand (thumb and index finger together).`;
+  const pressShort = ctl ? `Pull the ${B} trigger once.` : `One quick pinch with your ${B} hand.`;
+  const keep = (what) => `Keep the ${ctl ? 'controller' : 'finger'} still until ${what}.`;
+  switch (state) {
+    case 'micTop': return { title: 'Step 1 of 3: top of the mic', numbered: true, lines: [
+      `${put} on the very top of the ZYLIA. Keep it there.`, press, keep('this panel shows Step 2')] };
+    case 'wallAhead': return { title: 'Step 2 of 3: the wall, straight ahead', numbered: true, lines: [
+      `${put} on the wall, straight ahead of the red dot on the ZYLIA, at the height of the mic (mark C). Keep it there.`,
+      pressShort, keep('this panel shows Step 3')] };
+    case 'wallSecond': return { title: 'Step 3 of 3: same wall, to one side', numbered: true, lines: [
+      `${put} on the same wall, about 1 m to the left or right of the last point. Keep it there.`,
+      pressShort, keep(runMode === 'live' ? 'the map appears' : 'the test spots appear')] };
+    case 'show': return { title: 'Check the spots', numbered: true, lines: [
+      `${put} on a taped mark. Keep it there.`, pressShort, 'To start again, hold a pinch for 2 seconds.'] };
+    case 'live': return { title: 'Live map', numbered: false, small: true, lines: [
+      'You can walk around. Do not move the mic.',
+      `To check a point: ${put.charAt(0).toLowerCase() + put.slice(1)} on it (the loudspeaker, say), keep it there, then ${ctl ? `pull the ${B} trigger once` : `pinch once with your ${B} hand`}.`,
+      'Mic moved? Hold a pinch for 2 seconds to register again.'] };
+    default: return { title: '', numbered: false, lines: [] };
+  }
+}
+
+function dotLine() {
+  if (probeKind === 'none') return { colour: '#ffb3b3', text: `No hand seen. Hold your ${PROBE} hand in view.` };
+  if (probeReady) return { colour: '#7dffb5', text: `Green dot (${probeKind}): held still. ${usingController() ? 'Pull the other trigger now.' : 'Pinch now.'}` };
+  return { colour: '#8fb8d8', text: `Blue dot (${probeKind}): moving. Hold it still on the point.` };
+}
 
 function wrapText(g, text, x, y, maxW, lineH) {
   const words = text.split(' '); let line = '';
@@ -404,77 +847,143 @@ function skewText() {
   return `turned ${fmt(Math.abs(s), 1)} deg ${s > 0 ? 'left' : 'right'} of square`;
 }
 
+const side = (x) => (Math.abs(x) < 0.005 ? 'at C' : `${fmt(Math.abs(x), 2)} m ${x > 0 ? 'right' : 'left'} of C`);
+const dirText = (az, el) => `${fmt(Math.abs(az), 0)} deg ${az >= 0 ? 'left' : 'right'}, ${fmt(Math.abs(el), 0)} deg ${el >= 0 ? 'up' : 'down'}`;
+
+function hotspotLine() {
+  const pk = live.peak;
+  if (pk) return { ok: true, text: `Hotspot: ${side(pk.x)}, ${fmt(pk.h, 2)} m above floor (${dirText(pk.az, pk.el)}).` };
+  const a = live.peakAll;
+  if (a) return { ok: false, text: `Loudest direction is not on this wall: ${dirText(a.az, a.el)} of the red dot. See the globe on the mic.` };
+  return { ok: false, text: 'No hotspot yet.' };
+}
+
 function drawPanel(now) {
   const g = panelCanvas.getContext('2d');
   const W = panelCanvas.width, H = panelCanvas.height;
+  const FONT = 'system-ui, Arial, sans-serif';
   g.clearRect(0, 0, W, H);
-  g.fillStyle = 'rgba(12,16,22,0.86)'; roundRect(g, 0, 0, W, H, 36); g.fill();
+  g.fillStyle = 'rgba(12,16,22,0.88)'; roundRect(g, 0, 0, W, H, 36); g.fill();
   g.textAlign = 'left'; g.textBaseline = 'top';
 
-  g.fillStyle = '#8fb8d8'; g.font = '500 30px system-ui, Arial, sans-serif';
-  g.fillText('ESpheraVision registration test', 40, 28);
+  g.fillStyle = '#8fb8d8'; g.font = `500 30px ${FONT}`;
+  g.fillText(runMode === 'live' ? 'ESpheraVision live map' : 'ESpheraVision registration test', 40, 28);
   g.textAlign = 'right'; g.fillText(`v${VERSION}`, W - 40, 28); g.textAlign = 'left';
 
-  const [title, body] = STEP_TEXT[state] || STEP_TEXT.idle;
-  g.fillStyle = '#ffffff'; g.font = '700 54px system-ui, Arial, sans-serif';
-  g.fillText(title, 40, 78);
-  g.font = '400 38px system-ui, Arial, sans-serif'; g.fillStyle = '#e8eef4';
-  let y = wrapText(g, body, 40, 150, W - 80, 48) + 10;
+  // what just happened, across the top for a moment
+  if (flash && now < flash.until) {
+    g.fillStyle = flash.ok ? '#1f8f55' : '#a8324a'; roundRect(g, 24, 14, W - 48, 58, 22); g.fill();
+    g.fillStyle = '#ffffff'; g.font = `700 38px ${FONT}`; g.textAlign = 'center';
+    g.fillText(flash.text, W / 2, 24); g.textAlign = 'left';
+  }
+
+  const step = stepText();
+  g.fillStyle = '#ffffff'; g.font = `700 50px ${FONT}`;
+  g.fillText(step.title, 40, 84, W - 80);
+  const big = TOUCH_STEPS.includes(state);
+  const px = step.small ? 31 : (big ? 40 : 36), lineH = step.small ? 39 : (big ? 49 : 45);
+  g.font = `400 ${px}px ${FONT}`;
+  let y = 156;
+  step.lines.forEach((line, k) => {
+    const indent = step.numbered ? 54 : 34;
+    g.fillStyle = step.numbered ? '#ffd166' : '#8fb8d8';
+    g.fillText(step.numbered ? `${k + 1}.` : '-', 40, y);
+    g.fillStyle = '#e8eef4';
+    y = wrapText(g, line, 40 + indent, y, W - 80 - indent, lineH) + (step.small ? 2 : 8);
+  });
+  y += 4;
 
   if (state === 'show' && reg) {
-    g.fillStyle = '#9fe0c0'; g.font = '400 32px system-ui, Arial, sans-serif';
+    g.fillStyle = '#9fe0c0'; g.font = `400 30px ${FONT}`;
     g.fillText(`Mic to wall ${fmt(reg.dist)} m, mic centre ${fmt(reg.mic[1])} m above floor, ${skewText()}`, 40, y, W - 80);
-    y += 46;
-    g.font = '500 34px system-ui, Arial, sans-serif';
+    y += 42;
+    g.font = `500 32px ${FONT}`;
     const last = checks.slice(-4);
     const first = checks.length - last.length;
     last.forEach((c, k) => {
       g.fillStyle = c.pass ? '#7dffb5' : '#ff9db0';
       g.fillText(`${first + k + 1}. ${c.nearest.name}: ${fmt(c.d * 100, 1)} cm  ${c.pass ? 'PASS' : 'OVER'}  (off wall ${fmt(Math.abs(c.off) * 100, 1)} cm)`, 40, y, W - 80);
-      y += 44;
+      y += 40;
     });
     if (!checks.length) { g.fillStyle = '#c8d3dd'; g.fillText(`Pass is ${fmt(TOL * 100, 0)} cm or less: the mark sits inside the white ring.`, 40, y, W - 80); }
   }
 
-  if (message) {
-    g.fillStyle = '#ffb3b3'; g.font = '500 34px system-ui, Arial, sans-serif';
-    wrapText(g, message, 40, H - 150, W - 80, 42);
-  }
-
-  // hold-to-restart bar
-  if (press) {
-    const f = Math.min(1, (now - press.t0) / HOLD_MS);
-    if (f > 0.25) {
-      g.fillStyle = 'rgba(255,255,255,0.15)'; g.fillRect(40, H - 62, W - 80, 10);
-      g.fillStyle = '#ffd166'; g.fillRect(40, H - 62, (W - 80) * f, 10);
+  if (state === 'live' && reg) {
+    g.font = `400 30px ${FONT}`;
+    const s = streamLine();
+    g.fillStyle = s.ok ? '#9fe0c0' : '#ffb3b3';
+    y = wrapText(g, s.text, 40, y, W - 80, 37) + 2;
+    const h = hotspotLine();
+    g.fillStyle = h.ok ? '#ffffff' : '#ffd166';
+    y = wrapText(g, h.text, 40, y, W - 80, 37) + 2;
+    g.font = `500 30px ${FONT}`;
+    const last = liveChecks.slice(-2);
+    const first = liveChecks.length - last.length;
+    last.forEach((c, k) => {
+      g.fillStyle = c.pass ? '#7dffb5' : '#ff9db0';
+      g.fillText(`${first + k + 1}. Hotspot ${fmt(c.d * 100, 0)} cm from the touched point (${fmt(c.deg, 1)} deg)  ${c.pass ? 'PASS' : 'OVER'}`, 40, y, W - 80);
+      y += 38;
+    });
+    if (!liveChecks.length && y < H - 96) {
+      g.fillStyle = '#c8d3dd'; g.font = `400 28px ${FONT}`;
+      g.fillText(`Pass is ${fmt(PASS_DEG, 0)} deg or less: the point sits inside the white ring. Mic to wall ${fmt(reg.dist)} m.`, 40, y, W - 80);
     }
   }
 
-  g.fillStyle = probeKind === 'none' ? '#ffb3b3' : '#8fb8d8';
-  g.font = '400 28px system-ui, Arial, sans-serif';
-  g.fillText(probeKind === 'none' ? 'Blue dot: no hand or controller seen' : `Blue dot: ${probeKind}`, 40, H - 44);
+  if (message) {
+    g.font = `500 32px ${FONT}`;
+    g.fillStyle = 'rgba(12,16,22,0.94)'; g.fillRect(30, H - 172, W - 60, 106);
+    g.fillStyle = '#ffb3b3';
+    wrapText(g, message, 40, H - 166, W - 80, 40);
+  }
+
+  // bottom line: the hold-to-start-again bar while a press is held, otherwise what the dot is doing
+  g.font = `400 28px ${FONT}`;
+  const f = press ? Math.min(1, (now - press.t0) / HOLD_MS) : 0;
+  if (f > 0.25) {
+    g.fillStyle = 'rgba(255,255,255,0.15)'; g.fillRect(40, H - 62, W - 80, 10);
+    g.fillStyle = '#ffd166'; g.fillRect(40, H - 62, (W - 80) * f, 10);
+    g.fillText(f >= 1 ? 'Let go to start again.' : 'Keep holding to start again. Let go now to carry on.', 40, H - 44);
+  } else {
+    const d = dotLine();
+    g.fillStyle = d.colour;
+    g.fillText(d.text, 40, H - 44, W - 80);
+  }
   panelTex.needsUpdate = true;
 }
 
+// Where the panel is in the head's view: degrees right of the middle, and degrees above it.
+function panelView() {
+  if (!panel || !camera) return null;
+  const camPos = new THREE.Vector3(), q = new THREE.Quaternion();
+  camera.getWorldPosition(camPos); camera.getWorldQuaternion(q);
+  const v = panel.position.clone().sub(camPos).applyQuaternion(q.invert());
+  return {
+    side: Math.atan2(v.x, -v.z) * 180 / Math.PI,
+    up: Math.atan2(v.y, Math.hypot(v.x, v.z)) * 180 / Math.PI,
+    dist: v.length(), following: panelFollowing,
+  };
+}
+
+// The panel floats straight ahead of the head, just above the middle of the view. It stays put
+// while the head moves a little, so the words do not swim, and glides back as soon as it is
+// more than PANEL_FREE_DEG from its place. Until 0.2.0 it sat 32 degrees to one side and only
+// moved once it was 37 degrees further off, which on the headset left it out of view.
 function updatePanel(dt) {
-  const camPos = tmpA, flat = tmpB, target = tmpC;
+  const camPos = tmpA, fwd = tmpB;
   camera.getWorldPosition(camPos);
-  camera.getWorldDirection(flat); flat.y = 0;
-  if (flat.lengthSq() < 1e-6) return;
-  flat.normalize();
-  // Panel heading: 32 deg to the side opposite the measuring hand, so the panel never covers
-  // the mic or the wall marks while the blue dot is being placed.
-  const a = (PROBE === 'right' ? 1 : -1) * PANEL_SIDE_RAD, ca = Math.cos(a), sa = Math.sin(a);
-  const hx = flat.x * ca + flat.z * sa, hz = -flat.x * sa + flat.z * ca;   // rotate about +Y, positive = left
-  target.set(camPos.x + hx * 0.75, camPos.y - 0.2, camPos.z + hz * 0.75);
-  if (!panelPlaced) { panel.position.copy(target); panelPlaced = true; }
-  const dx = panel.position.x - camPos.x, dz = panel.position.z - camPos.z;
-  const dist = Math.hypot(dx, dz);
-  const cosA = dist > 1e-6 ? (dx * hx + dz * hz) / dist : 1;
-  if (cosA < 0.8 || dist > 1.1 || dist < 0.35) panelFollowing = true;      // more than about 37 deg off, or too far or near
+  camera.getWorldDirection(fwd);
+  const head = [camPos.x, camPos.y, camPos.z];
+  const t = panelTarget(head, [fwd.x, fwd.y, fwd.z], { upDeg: PANEL_UP_DEG, dist: PANEL_DIST, lastHeading: panelHeading });
+  panelHeading = t.heading;
+  if (!panelPlaced) { panel.position.set(t.p[0], t.p[1], t.p[2]); panelPlaced = true; panelFollowing = false; }
+  const at = [panel.position.x, panel.position.y, panel.position.z];
+  const off = angleSeen(head, at, t.p), dist = Math.hypot(at[0] - head[0], at[1] - head[1], at[2] - head[2]);
+  if (off > PANEL_FREE_DEG || Math.abs(dist - PANEL_DIST) > 0.2) panelFollowing = true;
   if (panelFollowing) {
-    panel.position.lerp(target, 1 - Math.exp(-dt * 5));
-    if (panel.position.distanceTo(target) < 0.02) panelFollowing = false;
+    const p = panelStep(head, at, t.p, 1 - Math.exp(-dt * 7));
+    panel.position.set(p[0], p[1], p[2]);
+    if (angleSeen(head, p, t.p) < 1 && Math.abs(Math.hypot(p[0] - head[0], p[1] - head[1], p[2] - head[2]) - PANEL_DIST) < 0.02) panelFollowing = false;
   }
   panel.lookAt(camPos);
 }
@@ -485,6 +994,7 @@ function frame(time) {
   try {
     const now = performance.now();
     const dt = lastFrameT ? Math.min(0.1, (now - lastFrameT) / 1000) : 0.016;
+    if (lastFrameT) frameMs += 0.1 * (Math.min(500, now - lastFrameT) - frameMs);
     lastFrameT = now;
     if (renderer.xr.isPresenting) {
       trackProbe(now);
@@ -492,7 +1002,12 @@ function frame(time) {
       camera.getWorldPosition(tmpA);
       for (const g of markers.children) for (const o of g.children) if (o.userData.billboard) o.lookAt(tmpA);
     }
+    if (state === 'live') {
+      updateLiveMarker();
+      if (now - lastPanelDraw > 500) panelDirty = true;     // keep the stream line current
+    }
     if (press && now - lastPanelDraw > 80) panelDirty = true;
+    if (flash && now >= flash.until) { flash = null; panelDirty = true; }
     if (panelDirty) { drawPanel(now); panelDirty = false; lastPanelDraw = now; }
     renderer.render(scene, camera);
   } catch (err) {
@@ -505,25 +1020,37 @@ function frame(time) {
 function resultsText() {
   if (!reg) return '';
   const L = [];
-  L.push(`ESpheraVision Quest registration test (Phase 6a Step 1), page v${VERSION}`);
+  const live_ = runMode === 'live';
+  L.push(`ESpheraVision Quest ${live_ ? 'live map (Phase 6a Step 2)' : 'registration test (Phase 6a Step 1)'}, page v${VERSION}`);
   L.push(`When: ${new Date().toString()}`);
   L.push(`Settings: mic top to centre ${fmt(MIC_RADIUS * 100, 1)} cm, pass radius ${fmt(TOL * 100, 1)} cm, tip offset ${fmt(TIP * 100, 1)} cm, probe hand ${PROBE}`);
   L.push(`Mic centre above floor: ${fmt(reg.mic[1], 3)} m`);
   L.push(`Mic to wall: ${fmt(reg.dist, 3)} m`);
   L.push(`Mic facing: ${skewText()} (${fmt(reg.skewDeg, 2)} deg, positive = left)`);
   L.push(`Second wall point was ${fmt(reg.secondSpan, 2)} m from mark C`);
-  L.push('Test spots on the wall (x = metres right of mark C, h = metres above floor):');
-  for (const s of spots) L.push(`  ${s.name}: x ${fmt(s.x, 3)}, h ${fmt(s.h, 3)}`);
-  L.push(`Checks (${checks.length}):`);
-  checks.forEach((c, k) => {
-    L.push(`  ${k + 1}. nearest ${c.nearest.name}: ${fmt(c.d * 100, 1)} cm ${c.pass ? 'PASS' : 'OVER'}, off wall plane ${fmt(c.off * 100, 1)} cm, seen from mic az ${fmt(c.az, 1)} el ${fmt(c.el, 1)} deg, probe ${c.probe}`);
-  });
+  if (!live_) {
+    L.push('Test spots on the wall (x = metres right of mark C, h = metres above floor):');
+    for (const s of spots) L.push(`  ${s.name}: x ${fmt(s.x, 3)}, h ${fmt(s.h, 3)}`);
+    L.push(`Checks (${checks.length}):`);
+    checks.forEach((c, k) => {
+      L.push(`  ${k + 1}. nearest ${c.nearest.name}: ${fmt(c.d * 100, 1)} cm ${c.pass ? 'PASS' : 'OVER'}, off wall plane ${fmt(c.off * 100, 1)} cm, seen from mic az ${fmt(c.az, 1)} el ${fmt(c.el, 1)} deg, probe ${c.probe}`);
+    });
+  } else {
+    const s = streamInfo();
+    L.push(`Map: ${s.demo ? 'demo made by the page' : (s.helper && s.helper.demo ? 'demo made by the helper' : 'from the plug-in' + (s.mode ? ', ' + s.mode : ''))}, ${stream.frames} maps received, ${fmt(s.rate, 1)} a second at the end`);
+    L.push(`Age of a map when it reached the headset (helper to page): ${s.delayMs === null ? 'not measured' : fmt(Math.max(0, s.delayMs), 0) + ' ms (middle of the last 15)'}${s.rttMs === null ? '' : ', network round trip ' + fmt(s.rttMs, 0) + ' ms'}`);
+    L.push(`Display: values below ${fmt(FLOOR, 2)} not drawn, pass mark ${fmt(PASS_DEG, 1)} deg`);
+    L.push(`Hotspot checks (${liveChecks.length}). x = metres right of mark C, h = metres above floor:`);
+    liveChecks.forEach((c, k) => {
+      L.push(`  ${k + 1}. touched x ${fmt(c.x, 3)}, h ${fmt(c.h, 3)}; hotspot x ${fmt(c.peakX, 3)}, h ${fmt(c.peakH, 3)}; apart ${fmt(c.d * 100, 1)} cm = ${fmt(c.deg, 2)} deg from the mic, ${c.pass ? 'PASS' : 'OVER'}; touched point off wall plane ${fmt(c.off * 100, 1)} cm; probe ${c.probe}`);
+    });
+  }
   return L.join('\n');
 }
 
 function saveResults() {
   const text = resultsText();
-  try { localStorage.setItem('esv-quest-step1-last', text); } catch (e) { /* storage can be unavailable */ }
+  try { localStorage.setItem(runMode === 'live' ? 'esv-quest-step2-last' : 'esv-quest-step1-last', text); } catch (e) { /* storage can be unavailable */ }
   showResults(text);
 }
 
@@ -536,9 +1063,14 @@ function showResults(text) {
 
 /* ----------------------------------------------------------------- start */
 
-async function startSeeThrough() {
+async function startSeeThrough(mode) {
   try {
+    runMode = mode;
     initRenderer();
+    if (BEEP && !audio) {                     // made here, inside the button press, so the browser allows sound
+      try { const AC = window.AudioContext || window.webkitAudioContext; if (AC) audio = new AC(); } catch (e) { audio = null; }
+    }
+    if (mode === 'live') connectStream();
     setStatus('Starting see-through mode...');
     const session = await navigator.xr.requestSession('immersive-ar', {
       requiredFeatures: ['local-floor'],
@@ -548,7 +1080,8 @@ async function startSeeThrough() {
     await renderer.xr.setSession(session);
     session.addEventListener('end', () => {
       renderer.setAnimationLoop(null);
-      state = 'idle'; press = null; panelPlaced = false; probeBuf.length = 0;
+      if (reg) saveResults();
+      state = 'idle'; press = null; panelPlaced = false; panelHeading = null; probeBuf.length = 0;
       document.body.classList.remove('presenting');
       setStatus('See-through mode ended. Results are below.');
     });
@@ -561,9 +1094,11 @@ async function startSeeThrough() {
   }
 }
 
-function startPreview() {
+function startPreview(mode) {
   // Preview: made-up points, no headset. Checks the drawing and the maths only.
+  runMode = mode;
   initRenderer();
+  if (mode === 'live') connectStream();
   document.body.classList.add('presenting', 'sim');
   scene.background = new THREE.Color(0x1c2128);
   const wall = new THREE.Mesh(new THREE.PlaneGeometry(6, 2.7), new THREE.MeshBasicMaterial({ color: 0x3a424d }));
@@ -584,31 +1119,71 @@ function startPreview() {
   confirm([0.0, 1.5, -1.5]);                // mark C
   confirm([1.1, 1.0, -1.5]);                // second wall point
   probeKind = 'right fingertip (preview)';
-  confirm([-0.846, 1.51, -1.495]);          // 2.2 cm from the 30 deg left spot
-  confirm([0.93, 1.5, -1.5]);               // 6.4 cm from the 30 deg right spot
+  if (mode !== 'live') {
+    confirm([-0.846, 1.51, -1.495]);        // 2.2 cm from the 30 deg left spot
+    confirm([0.93, 1.5, -1.5]);             // 6.4 cm from the 30 deg right spot
+  }
   renderer.setAnimationLoop(frame);
-  setStatus('Preview with made-up points. Open this page in the Meta Quest browser for the real test.');
+  setStatus(mode === 'live'
+    ? 'Preview of the live map with made-up registration points. Open this page in the Meta Quest browser for the real thing.'
+    : 'Preview with made-up points. Open this page in the Meta Quest browser for the real test.');
+}
+
+function detectHelper() {
+  // The helper program adds this line to the page when it serves it. A plain web host (GitHub Pages) does not.
+  return !!document.querySelector('meta[name="esv-helper"]');
+}
+
+function setUpAddressBox() {
+  // On the public page: type the computer's address once, and it is remembered for next time.
+  const box = $('pcAddress'), go = $('openLive');
+  if (!box || !go) return;
+  try { box.value = localStorage.getItem('esv-quest-pc-address') || ''; } catch (e) { /* ignore */ }
+  go.addEventListener('click', () => {
+    const m = /^\s*(?:https?:\/\/)?(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{2,5}))?\/?\s*$/.exec(box.value);
+    if (!m) { $('addressNote').textContent = 'Type the numbers shown in the helper window, for example 192.168.1.23'; return; }
+    try { localStorage.setItem('esv-quest-pc-address', m[1]); } catch (e) { /* ignore */ }
+    // The helper answers plain http on 8080 and forwards to its https address.
+    location.href = m[2] && m[2] !== '8080' ? `https://${m[1]}:${m[2]}/` : `http://${m[1]}:8080/`;
+  });
 }
 
 async function boot() {
   $('version').textContent = `Page v${VERSION}, ${BUILD}`;
-  try { showResults(localStorage.getItem('esv-quest-step1-last') || ''); } catch (e) { /* ignore */ }
+  try {
+    showResults(localStorage.getItem('esv-quest-step2-last') || localStorage.getItem('esv-quest-step1-last') || '');
+  } catch (e) { /* ignore */ }
   $('copy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText($('results').textContent); $('copy').textContent = 'Copied'; }
     catch (e) { $('copy').textContent = 'Copy failed: select the text by hand'; }
   });
-  if (SIM) { startPreview(); return; }
-  const btn = $('start');
+  setUpAddressBox();
+
+  helperPresent = DEMO ? false : detectHelper();
+  const liveAvailable = helperPresent || DEMO;
+  document.body.classList.toggle('has-live', liveAvailable);
+  document.body.classList.toggle('no-live', !liveAvailable);
+  if (SIM) { startPreview(liveAvailable && !query.has('test') ? 'live' : 'test'); return; }
+
+  const btn = $('start'), btnLive = $('startLive');
   let supported = false;
   if (navigator.xr && navigator.xr.isSessionSupported) {
     try { supported = await navigator.xr.isSessionSupported('immersive-ar'); } catch (e) { supported = false; }
   }
+  if (liveAvailable) { connectStream(); refreshPageStatus(); }       // so the page shows whether maps are arriving before the headset view starts
   if (supported) {
     btn.disabled = false;
-    btn.addEventListener('click', startSeeThrough);
-    setStatus('Ready. Press Start, then allow the browser to enter see-through mode.');
+    btn.addEventListener('click', () => startSeeThrough('test'));
+    if (btnLive) {
+      btnLive.disabled = !liveAvailable;
+      btnLive.addEventListener('click', () => startSeeThrough('live'));
+    }
+    setStatus(liveAvailable
+      ? 'Ready. Press Start live map, then allow the browser to enter see-through mode.'
+      : 'Ready. Press Start, then allow the browser to enter see-through mode.');
   } else {
     btn.disabled = true;
+    if (btnLive) btnLive.disabled = true;
     setStatus(window.isSecureContext
       ? 'This browser has no see-through (immersive-ar) mode. Open this page in the Meta Quest browser.'
       : 'This page must be opened over https for see-through mode.', true);
@@ -617,9 +1192,26 @@ async function boot() {
 
 boot();
 
-// Used by the automated test (quest/tests/xr-emulator.html) to read the state.
+// Used by the automated tests (quest/tests) to read the state.
 window.__esv = {
-  get state() { return state; }, get reg() { return reg; }, get spots() { return spots; },
-  get checks() { return checks; }, get probeKind() { return probeKind; }, get message() { return message; },
+  get state() { return state; }, get mode() { return runMode; }, get reg() { return reg; }, get spots() { return spots; },
+  get checks() { return checks; }, get liveChecks() { return liveChecks; },
+  get probeKind() { return probeKind; }, get message() { return message; },
+  get probeReady() { return probeReady; }, get frameMs() { return frameMs; }, get flash() { return flash ? flash.text : ''; },
+  get panel() { return panelView(); }, panelImage() { drawPanel(performance.now()); return panelCanvas.toDataURL('image/png'); }, get panelText() { const t = stepText(); return [t.title, ...t.lines].join(' | '); },
+  get peak() { return live.peak; }, get peakAll() { return live.peakAll; },
+  get stream() { return streamInfo(); }, get helperPresent() { return helperPresent; },
+  get markerVisible() { return !!(live.marker && live.marker.visible); },
   resultsText,
+  // Colour drawn at a point in the room, [r, g, b, a] 0..255. Preview only (one flat screen).
+  pixelAt(point) {
+    const ndc = V(point).project(camera);
+    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const x = Math.round((ndc.x * 0.5 + 0.5) * (size.x - 1)), y = Math.round((ndc.y * 0.5 + 0.5) * (size.y - 1));
+    updateLiveMarker();
+    renderer.render(scene, camera);
+    const gl = renderer.getContext(), px = new Uint8Array(4);
+    gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return [...px];
+  },
 };

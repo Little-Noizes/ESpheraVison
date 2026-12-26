@@ -1,13 +1,14 @@
 {
   "name": "espheravision-quest",
   "private": true,
-  "version": "0.1.0",
-  "description": "ESpheraVision Quest see-through viewer (roadmap Phase 6a). Static web page, no build step.",
+  "version": "0.2.2",
+  "description": "ESpheraVision Quest see-through viewer (roadmap Phase 6a). Static web page, no build step. The live map comes through helper/esv_quest_helper.py.",
   "type": "module",
   "license": "GPL-3.0-or-later",
   "scripts": {
-    "test": "node --test tests/geometry.test.mjs",
-    "test:browser": "python3 tests/run_browser_tests.py"
+    "test": "node --test tests/geometry.test.mjs tests/stream.test.mjs",
+    "test:browser": "python3 tests/run_browser_tests.py",
+    "test:helper": "python3 helper/test_helper.py"
   },
   "devDependencies": {
     "iwer": "2.10.0"
