@@ -478,7 +478,8 @@ def main():
         def register_with_controller(pg):
             def t(pos, hold_ms=120):
                 pg.evaluate(f"xrDevice.controllers.right.position.set({pos[0]}, {pos[1]}, {pos[2]})")
-                pg.wait_for_timeout(450)
+                # Held still for longer than the page's longest held-still time (450 ms, on a slow machine)
+                pg.wait_for_timeout(650)
                 pg.evaluate("xrDevice.controllers.right.updateButtonValue('trigger', 1)")
                 pg.wait_for_timeout(hold_ms)
                 pg.evaluate("xrDevice.controllers.right.updateButtonValue('trigger', 0)")

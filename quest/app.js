@@ -326,7 +326,18 @@ function probePosition(out) {
 // How long the dot must have stayed put to count as still: 150 ms, or three frames if the
 // headset is drawing slowly. With too few frames inside the time, stillness could never be seen
 // and every press would be refused as "moving".
-const stillWindow = () => Math.min(450, Math.max(150, 3 * frameMs));
+// The frame time used is that of the dot's last few positions, not the running average: the
+// average stays high for a while after a spell of heavy drawing (the live map on the whole room),
+// and the first point taken after it was then refused (GitHub run 51960130223, 0.4.0).
+function probeGap() {
+  const n = probeBuf.length;
+  if (n < 4) return frameMs;
+  const gaps = [];
+  for (let k = Math.max(1, n - 5); k < n; k++) gaps.push(probeBuf[k].t - probeBuf[k - 1].t);
+  gaps.sort((a, b) => a - b);
+  return gaps[gaps.length >> 1];
+}
+const stillWindow = () => Math.min(450, Math.max(150, 3 * probeGap()));
 
 function trackProbe(now) {
   const kind = probePosition(tmpA);
@@ -344,7 +355,7 @@ function trackProbe(now) {
   // Once green it stays green until the dot has moved 6 mm from where it settled, so one slow
   // frame (which leaves too few positions to judge by) does not flick it back to blue.
   const sp = kind ? stablePoint(probeBuf, now, { skip: 0, maxAge: 400 + stillWindow(), window: stillWindow() }) : null;
-  if (sp && sp.still && sp.age <= Math.max(60, 1.5 * frameMs)) lastStill = { t: now, p: sp.p };
+  if (sp && sp.still && sp.age <= Math.max(60, 1.5 * probeGap())) lastStill = { t: now, p: sp.p };
   const ready = !!(kind && lastStill && now - lastStill.t <= 400
     && Math.hypot(tmpA.x - lastStill.p[0], tmpA.y - lastStill.p[1], tmpA.z - lastStill.p[2]) <= 0.006);
   if (!ready && lastStill && now - lastStill.t > 400) lastStill = null;
