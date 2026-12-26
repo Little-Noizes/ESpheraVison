@@ -508,12 +508,15 @@ def main():
         chk.ok(not page.evaluate("__esv.markerVisible") and page.evaluate("__esv.peak") is None,
                "no map is drawn before the background is taken")
         page.screenshot(path=os.path.join(args.shots, "background-ready.png"))
+        t_press = time.monotonic()
         press()
         chk.ok(page.evaluate("__esv.state") == "bgListen", "one press starts the listen")
-        page.wait_for_timeout(1500)
+        # The listen ends 4 s after the press (1 s lead, 3 s listen). A picture can take a second or more on a
+        # machine with no graphics card, so it is taken first and the wait is whatever is left of 2 s.
         page.screenshot(path=os.path.join(args.shots, "background-listening.png"))
+        page.wait_for_timeout(max(0.0, 2000 - (time.monotonic() - t_press) * 1000))
         mid = page.evaluate("__esv.background.maps")
-        chk.ok(page.evaluate("__esv.state") == "bgListen" and mid >= 4, "it is still listening half way, and counting maps", f"{mid} maps")
+        chk.ok(page.evaluate("__esv.state") == "bgListen" and mid >= 3, "it is still listening half way, and counting maps", f"{mid} maps")
         press()
         chk.ok(page.evaluate("__esv.state") == "bgListen", "a press while listening does nothing")
         page.wait_for_function("__esv.state === 'live'", timeout=8000)

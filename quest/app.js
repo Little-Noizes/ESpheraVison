@@ -940,9 +940,19 @@ function roomLine() {
 
 // The map is on the wall only in the live state: not during the background step.
 function syncMapShown() {
-  const on = state === 'live' && !!stream.map ? 1 : 0;
-  for (const m of live.materials) m.uniforms.uHas.value = on;
+  showMap(state === 'live' && !!stream.map);
   panelDirty = true;
+}
+
+// Switch the map on or off on everything it is drawn on. Off also when there is nothing to draw
+// (every direction at or below the background): the surfaces now cover the whole view, and a
+// surface that is not drawn costs the headset nothing.
+function showMap(on) {
+  const any = on && !(bg.gate && !bg.gate.open);
+  for (const m of live.materials) m.uniforms.uHas.value = on ? 1 : 0;
+  for (const mesh of room.meshes) mesh.visible = any;
+  if (room.dome) room.dome.visible = any;
+  if (live.globe) live.globe.visible = any;
 }
 
 const levelsArriving = () => !!(stream.map && stream.map.scale && !LOG_MODES.has(stream.map.mode));
@@ -1041,11 +1051,8 @@ function onMap(map, isNew = true) {
   const d = live.texData, c = drawn.cells;
   for (let i = 0, j = 0; i < c.length; i++, j += 4) { d[j] = d[j + 1] = d[j + 2] = c[i]; d[j + 3] = 255; }
   live.tex.needsUpdate = true;
-  const on = state === 'live' ? 1 : 0;
-  for (const m of live.materials) {
-    m.uniforms.uHas.value = on;
-    m.uniforms.uFov.value.set(map.hfov * Math.PI / 180, map.vfov * Math.PI / 180);
-  }
+  for (const m of live.materials) m.uniforms.uFov.value.set(map.hfov * Math.PI / 180, map.vfov * Math.PI / 180);
+  showMap(state === 'live');
 
   // hotspot
   if (reg && state === 'live') {
