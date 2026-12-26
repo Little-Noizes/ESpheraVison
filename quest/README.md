@@ -343,7 +343,7 @@ How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
 | `helper/collect_licences.py`, `helper/THIRD-PARTY.txt` | used when the helper is packed for Windows |
 | `vendor/three/` | three.js 0.160.0 (MIT), copied in so the page needs no other site and works on a site with no internet |
 | `tests/geometry.test.mjs`, `tests/stream.test.mjs`, `tests/room.test.mjs` | 45 maths checks, run with Node |
-| `tests/run_browser_tests.py` | 146 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, a dead connection, the live map end to end through the helper, and the whole room with a made-up scan, with an emulated scan, and with none |
+| `tests/run_browser_tests.py` | 147 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, a dead connection, the live map end to end through the helper, and the whole room with a made-up scan, with an emulated scan, and with none |
 
 ## Run the helper
 
@@ -391,7 +391,7 @@ test 24 of 24, the map scale test 13 of 13 and the background limit test 13 of 1
 
 Recorded result, 27 Dec 2026, same cloud session, page and helper 0.4.0 (whole room):
 maths 45 of 45, helper 22 of 22, helper self test 5 of 5 (new: every file the page loads
-is in the package), page 146 of 146. The plug-in is unchanged.
+is in the package), page 147 of 147. The plug-in is unchanged.
 
 What the tests prove:
 

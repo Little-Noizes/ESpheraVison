@@ -328,8 +328,11 @@ def main():
         chk.ok(abs(bare[0] - 58) < 25 and abs(bare[1] - 66) < 25 and abs(bare[2] - 77) < 25,
                "nothing drawn 50 deg away (bare wall)", str(bare))
         st = page.evaluate("__esv.stream")
-        chk.ok(st["demo"] and st["frames"] >= 3 and 4 < st["rate"] < 10, "made-up maps arrive about 7 a second",
-               f"{st['frames']} maps, {st['rate']:.1f} a second")
+        # The page makes these maps on a timer, 7 a second. On a machine that draws without a graphics card the
+        # drawing holds the timer up (GitHub, whole room drawn: 3.7 a second), so the lower mark is a loose one.
+        # The true rate, from the helper, is checked further down: 7.0 a second.
+        chk.ok(st["demo"] and st["frames"] >= 3 and 1.5 < st["rate"] < 10, "made-up maps arrive, up to 7 a second",
+               f"{st['frames']} maps, {st['rate']:.1f} a second, {page.evaluate('__esv.frameMs'):.0f} ms a frame")
         page.screenshot(path=os.path.join(args.shots, "live-preview.png"))
 
         # the background limit, read from the picture itself
@@ -402,6 +405,11 @@ def main():
         page.screenshot(path=os.path.join(args.shots, "room-left-wall.png"))
         px = page.evaluate(f"__esv.pixelAt([{fx + 0.03}, {fh + 0.03}, -1.517])")
         chk.ok(not is_red(px), "and no longer on the front wall", str(px))
+
+        pk, line = source_at(-90, 0, (-1.6, 1.7, 1.2), (2.2, 1.4, 0))
+        px = page.evaluate("__esv.pixelAt([2.197, 1.53, 0.03])")
+        chk.ok(pk["where"] == "wall" and near(pk["p"][0], 2.2, 0.01) and near(pk["p"][2], 0, 0.03) and "the wall on the mic's right" in line and is_red(px),
+               "a source on the mic's right: the hotspot is on the right wall, drawn red there", f"{line} {px}")
 
         pk, line = source_at(0, 70, (1.2, 0.6, 2.0), (0, 2.6, -0.4))
         cz = -1.1 / math.tan(math.radians(70))

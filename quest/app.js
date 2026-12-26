@@ -1642,6 +1642,7 @@ function resultsText() {
     L.push(`Display: values below ${fmt(FLOOR, 2)} not drawn, pass mark ${fmt(PASS_DEG, 1)} deg`);
     L.push(`Drawn on: ${roomLine().text}. ${fmt(room.share * 100, 0)} % of all directions from the mic meet a surface${room.dome ? `; the rest are on a dome of ${fmt(room.reach, 1)} m radius round the mic` : ''}.${!room.scanned.length && room.note ? ` No room scan: ${room.note}.` : ''}`);
     if (room.seen) L.push(`Headset's scan of the room: ${room.seen} planes (${room.labels}). Walls, floor and ceiling are used, furniture is not.`);
+    L.push(`Drawing: ${fmt(frameMs, 0)} ms a frame at the end (14 ms is 72 a second).`);
     if (bg.set && bg.info) {
       L.push(`Background limit: set from a ${fmt(BG_SECONDS, 0)} s listen (${bg.info.maps} maps, ${MAP_MODES[bg.mode] || 'mode ' + bg.mode}). A direction is drawn only above its loudest background + ${fmt(GATE_DB, 1)} dB. Levels averaged over ${fmt(SMOOTH_S, 2)} s.`);
       L.push(`Background: ${bg.info.spreadDb === null ? 'evenness not known' : 'loudest direction ' + fmt(bg.info.spreadDb, 1) + ' dB above the quietest'}${LEVEL_MODES.has(bg.mode) ? '' : '. In this map mode the values are not sound levels'}.`);
