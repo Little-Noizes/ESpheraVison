@@ -1,17 +1,22 @@
 # ESpheraVision automatic builds.
 #
-#   maths-tests-linux : builds the plug-in's core and runs the offline tests (tests/README.md)
-#   quest-page-tests  : tests the Quest see-through web page (quest/README.md): the geometry,
-#                       then the page itself in Chrome with an emulated Quest 3. No headset.
-#   plugin-windows    : builds ESpheraVision.vst3 for 64-bit Windows, attaches it to the run,
-#                       loads it in a test host (pluginval) and runs the offline tests
-#                       again with the same maths library the plug-in uses
+#   maths-tests-linux : builds the plug-in's core and map stream and runs the offline tests
+#                       (tests/README.md)
+#   quest-page-tests  : tests the Quest see-through web page and its helper program
+#                       (quest/README.md): the geometry and stream maths, the helper, then the
+#                       page itself in Chrome with an emulated Quest 3, including the live map
+#                       end to end through the helper. No headset.
+#   plugin-windows    : builds ESpheraVision.vst3 for 64-bit Windows and the Quest helper
+#                       program, attaches both to the run, loads the plug-in in a test host
+#                       (pluginval) and runs the offline tests again with the same maths
+#                       library the plug-in uses
 #
 # Runs for every pull request and for every push to main. A phase branch is
 # built through its pull request, so open the pull request first.
 #
 # To get a build: open the run under the repository's "Actions" tab and
 # download the "ESpheraVision-VST3-Windows-..." file at the bottom of the page.
+# It holds the plug-in (INSTALL.txt) and the Quest helper (QUEST-LIVE-MAP.txt).
 # Install steps are in docs/ESpheraVision/README.md.
 name: ESpheraVision CI
 
@@ -54,7 +59,7 @@ jobs:
       - name: Show the numbers each test prints
         if: always()
         run: |
-          for t in test_zylia_bands test_grid_stats test_orientation; do
+          for t in test_zylia_bands test_grid_stats test_orientation test_stream; do
             echo "=== $t"
             ./build-tests/$t || true
           done
@@ -69,17 +74,21 @@ jobs:
         with:
           node-version: 22
 
-      - name: Geometry tests
+      - name: Geometry and map stream tests
         working-directory: quest
         run: npm test
 
-      - name: Install the headset emulator and the browser driver
+      - name: Install the headset emulator, the browser driver and the helper's one dependency
         working-directory: quest
         run: |
           npm ci
-          python3 -m pip install --user playwright
+          python3 -m pip install --user playwright cryptography
 
-      - name: Page tests in Chrome with an emulated Quest 3
+      - name: Helper program tests
+        working-directory: quest
+        run: python3 helper/test_helper.py
+
+      - name: Page tests in Chrome with an emulated Quest 3 (registration, live map, helper end to end)
         working-directory: quest
         run: python3 tests/run_browser_tests.py --chrome "$(which google-chrome)"
 
@@ -168,7 +177,44 @@ jobs:
           Get-ChildItem -Recurse out | ForEach-Object { "{0,12}  {1}" -f $_.Length, $_.FullName }
           "ESV_VST3=$($vst3.FullName -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Attach the plug-in to this run
+      # The Quest helper (quest/helper) passes the plug-in's map to the headset's browser.
+      # It is a Python script. Here it is packed with its own copy of Python and the web page
+      # into a folder with one program in it, so the computer needs no Python installed.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Quest helper tests (Windows)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller cryptography
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+          python quest/helper/test_helper.py
+          if ($LASTEXITCODE -ne 0) { throw "Quest helper tests failed on Windows" }
+
+      - name: Build the Quest helper program
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force stage/page | Out-Null
+          Copy-Item quest/index.html, quest/app.js, quest/geometry.js, quest/stream.js stage/page/
+          Copy-Item -Recurse quest/vendor stage/page/
+          python -m PyInstaller --noconfirm --clean --onedir --console --name ESpheraVisionQuestHelper `
+            --add-data "stage/page;page" --distpath helper-dist --workpath helper-build `
+            quest/helper/esv_quest_helper.py
+          if ($LASTEXITCODE -ne 0) { throw "Packing the Quest helper failed" }
+          $exe = "helper-dist/ESpheraVisionQuestHelper/ESpheraVisionQuestHelper.exe"
+          & $exe --version
+          & $exe --selftest
+          if ($LASTEXITCODE -ne 0) { throw "The packed Quest helper failed its self test" }
+          Copy-Item -Recurse helper-dist/ESpheraVisionQuestHelper out/QuestHelper
+          python quest/helper/collect_licences.py out/QuestHelper/licences
+          if ($LASTEXITCODE -ne 0) { throw "Collecting the licence texts failed" }
+          Copy-Item quest/helper/THIRD-PARTY.txt out/QuestHelper/THIRD-PARTY.txt
+          Copy-Item docs/ESpheraVision/QUEST-LIVE-MAP.txt out/QUEST-LIVE-MAP.txt
+          "{0:N1} MB in out/QuestHelper" -f ((Get-ChildItem -Recurse out/QuestHelper | Measure-Object Length -Sum).Sum / 1MB)
+
+      - name: Attach the plug-in and the Quest helper to this run
         uses: actions/upload-artifact@v4
         with:
           name: ESpheraVision-VST3-Windows-${{ github.sha }}
@@ -220,7 +266,7 @@ jobs:
         run: |
           ctest --test-dir build-tests -C Release --output-on-failure
           $failed = $LASTEXITCODE
-          foreach ($t in "test_zylia_bands", "test_grid_stats", "test_orientation") {
+          foreach ($t in "test_zylia_bands", "test_grid_stats", "test_orientation", "test_stream") {
             "=== $t"
             & "build-tests/Release/$t.exe"
           }

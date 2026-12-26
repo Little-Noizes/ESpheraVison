@@ -149,3 +149,55 @@ export function checkPoint(reg, spots, touched) {
   const ae = azEl(reg, point);
   return { point, off, nearest: best ? best.spot : null, d: best ? best.d : NaN, az: ae.az, el: ae.el };
 }
+
+/**
+ * The point the hand was resting on just before a confirm (pinch or trigger).
+ *
+ * Found on the real headset, 26 Dec 2026: when the pinch is made with the same hand as the
+ * measuring fingertip, the fingertip moves as the fingers close, and the point taken was up to
+ * 10 cm out. So instead of the last position, this looks back from the press for the most recent
+ * moment the point was held still: `window` ms long, every sample within `radius` metres of the
+ * window's own average. It returns that average.
+ *
+ *   samples : [{ t: ms, p: [x, y, z] }], oldest first
+ *   tPress  : time of the press, same clock as the samples
+ * Returns { p, age, n, still } where age is how long before the press the still moment ended,
+ * or null if there is no sample in the last `maxAge` ms. If the point was never still, it falls
+ * back to the average of the samples between `skip` and 300 ms before the press (still: false).
+ */
+export function stablePoint(samples, tPress, { window = 150, radius = 0.006, maxAge = 1000, skip = 40, minSamples = 2 } = {}) {
+  const recent = samples.filter((s) => tPress - s.t >= 0 && tPress - s.t <= maxAge);
+  if (!recent.length) return null;
+  const mean = (list) => {
+    const m = [0, 0, 0];
+    for (const s of list) { m[0] += s.p[0]; m[1] += s.p[1]; m[2] += s.p[2]; }
+    return scale(m, 1 / list.length);
+  };
+  // candidate window ends, newest first
+  for (let e = recent.length - 1; e >= 0; e--) {
+    const tEnd = recent[e].t;
+    if (tPress - tEnd < skip) continue;
+    const win = [];
+    for (let k = e; k >= 0 && tEnd - recent[k].t <= window; k--) win.push(recent[k]);
+    if (win.length < minSamples) continue;
+    if (tEnd - win[win.length - 1].t < window * 0.6) continue;      // the window must really span most of its length
+    const m = mean(win);
+    let ok = true;
+    for (const s of win) if (len(sub(s.p, m)) > radius) { ok = false; break; }
+    if (ok) return { p: m, age: tPress - tEnd, n: win.length, still: true };
+  }
+  const fallback = recent.filter((s) => tPress - s.t >= skip && tPress - s.t <= 300);
+  const list = fallback.length ? fallback : [recent[recent.length - 1]];
+  return { p: mean(list), age: tPress - list[list.length - 1].t, n: list.length, still: false };
+}
+
+/**
+ * True if a ray from the mic in a map direction lands on the part of the wall that the page
+ * draws: within halfWidth metres either side of the straight-ahead point, floor to `top` metres.
+ */
+export function landsOnWall(reg, azDeg, elDeg, { halfWidth = 2.5, top = 3.0 } = {}) {
+  const p = hitWall(reg, direction(reg, azDeg, elDeg));
+  if (!p) return false;
+  const { x, h } = wallCoords(reg, p);
+  return Math.abs(x) <= halfWidth && h >= 0 && h <= top;
+}

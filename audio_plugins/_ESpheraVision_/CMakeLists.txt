@@ -4,7 +4,9 @@ cmake_minimum_required(VERSION 3.15)
 # Derived from SPARTA PowerMap v1.5.3 (audio_plugins/_SPARTA_powermap_).
 # Phase 0: same window and same maths as PowerMap. Only the name, IDs, version,
 # About box and build set-up differ. See docs/ESpheraVision/README.md.
-project(espheravision VERSION 0.1.0)
+# Phase 6a Step 2 (version 0.2.0): the window also sends the finished map to the
+# Quest helper on the same computer (stream/). The maths is unchanged.
+project(espheravision VERSION 0.2.0)
 message(STATUS "  ${PROJECT_NAME}")
 
 # SPARTA copies every plug-in into the system plug-in folder after the build,
@@ -30,6 +32,19 @@ PUBLIC
     # for SAF's examples/include/_common.h only (shared enums such as MIC_PRESETS)
     ${CMAKE_CURRENT_SOURCE_DIR}/../../SDKs/Spatial_Audio_Framework/examples/include
 )
+
+# ---------------------------------------------------------------------------
+# The map stream (Phase 6a Step 2): sends the finished display map to the Quest
+# helper on the same computer. Plain C, no JUCE, no SAF. See stream/esv_stream.h.
+# ---------------------------------------------------------------------------
+add_library(esv_stream STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/stream/esv_stream.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/stream/esv_stream.c
+)
+target_include_directories(esv_stream PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/stream)
+if(WIN32)
+    target_link_libraries(esv_stream PUBLIC ws2_32)
+endif()
 
 # ---------------------------------------------------------------------------
 # The plug-in
@@ -89,6 +104,7 @@ PUBLIC
 target_link_libraries(${PROJECT_NAME}
 PRIVATE
     esv_core
+    esv_stream
     GUI_fonts
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags

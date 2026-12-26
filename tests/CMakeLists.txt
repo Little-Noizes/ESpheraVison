@@ -60,6 +60,20 @@ foreach(t test_zylia_bands test_grid_stats test_orientation)
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
 
+# The map stream to the Quest helper (Phase 6a Step 2). No SAF and no JUCE.
+set(ESV_STREAM_DIR "${ESV_ROOT}/audio_plugins/_ESpheraVision_/stream")
+add_library(esv_stream STATIC ${ESV_STREAM_DIR}/esv_stream.c)
+target_include_directories(esv_stream PUBLIC ${ESV_STREAM_DIR})
+if(WIN32)
+    target_link_libraries(esv_stream PUBLIC ws2_32)
+endif()
+add_executable(test_stream ${CMAKE_CURRENT_SOURCE_DIR}/test_stream.c)
+target_link_libraries(test_stream PRIVATE esv_stream)
+if(UNIX)
+    target_link_libraries(test_stream PRIVATE m)
+endif()
+add_test(NAME test_stream COMMAND test_stream)
+
 # Phase 0 only: the core must still be the SAF "powermap" example, untouched.
 # Remove this test in the first phase that changes the maths (Phase 2).
 add_test(NAME core_unmodified

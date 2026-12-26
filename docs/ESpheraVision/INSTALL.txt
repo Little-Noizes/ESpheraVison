@@ -21,8 +21,23 @@ ESpheraVision: install on Windows (64-bit), Reaper
    exactly where PowerMap goes. Settings are the same as PowerMap
    (Max Order 3rd, ACN, SN3D, Mic preset "Zylia").
 
+6. If SPARTA PowerMap is on the same track: before adding ESpheraVision,
+   right-click it in the FX browser > Run as > Separate process. Known issue,
+   found 26 Dec 2026: Reaper crashes when the two are loaded in the same
+   process. Each is fine alone. Cause not yet found.
+
+7. Nothing may sit between the ZYLIA Ambisonics Plugin and the map plug-ins
+   that changes the channels. A binaural decoder (SPARTA AmbiBIN) in between
+   leaves only two channels, and the map is then wrong.
+
 To check which build is installed: click "About" at the top right of the
 plug-in window, or read BUILD-INFO.txt in this download.
+
+Live map in the Meta Quest 3: see QUEST-LIVE-MAP.txt in this download.
+From version 0.2.0 the open plug-in window sends its finished map to the
+Quest helper on the same computer (UDP port 28500, this computer only, no
+audio). Nothing is sent anywhere if the helper is not running. To switch it
+off, set the Windows environment variable ESV_STREAM_PORT to 0.
 
 To remove: delete the "ESpheraVision.vst3" folder from the VST3 folder.
 

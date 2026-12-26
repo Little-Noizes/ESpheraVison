@@ -81,3 +81,6 @@ deps/
 # Quest page: test-only downloads and screenshots
 quest/node_modules/
 quest/tests/out/
+
+# Quest helper: Python cache
+__pycache__/

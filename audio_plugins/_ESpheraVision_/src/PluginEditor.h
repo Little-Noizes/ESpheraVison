@@ -29,6 +29,7 @@
 #include "overlay.h"
 #include "log2dSlider.h"
 #include "../../resources/SPARTALookAndFeel.h"
+#include "esv_stream.h"   /* E-LAB: map stream to the Quest helper (Phase 6a Step 2) */
 
 #ifndef M_PI
   #define M_PI (3.14159265359f)
@@ -110,6 +111,10 @@ private:
     juce::TextButton aboutButton { "About" };
     HyperlinkButton sourceLink { "(Source code)", { "https://github.com/Little-Noizes/ESpheraVison" } };
     void showAbout();
+
+    /* Map stream to the Quest helper on this computer (E-LAB, Phase 6a Step 2).
+       Sent from the window's timer, never from the audio thread. Local UDP only. */
+    esv_stream* mapStream = nullptr;
 
     std::unique_ptr<ComboBoxWithAttachment> CBpmap_method;
     std::unique_ptr<juce::ComboBox> CBsourcePreset;

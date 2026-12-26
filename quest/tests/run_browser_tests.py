@@ -5,22 +5,29 @@ Browser tests for the Quest see-through page, with no headset.
   1. Desktop preview (index.html?sim): the page loads, draws, and reports no errors.
   2. Emulated Quest 3 (Meta's IWER emulator): the real see-through code path is run:
      session start, controller registration, checks, hold-to-restart, then hands.
+  3. Live map, desktop preview with a made-up hotspot: the hotspot is drawn at the right
+     place on the wall, read back from the picture itself.
+  4. Live map, emulated Quest 3 with a made-up hotspot: registration, hotspot, checks.
+  5. Live map end to end: the helper program is started, maps are sent to it the way the
+     plug-in sends them, and the page in the emulated headset must show them.
 
 These tests prove the page logic. They do not prove tracking accuracy or how the
 see-through picture lines up: that is what the test on the real headset is for.
 
 Set-up, once:
     cd quest && npm install            (fetches the emulator, a test-only dependency)
-    pip install playwright             (plus a Chrome or Chromium on the machine)
+    pip install playwright cryptography   (plus a Chrome or Chromium on the machine)
 Run:
     python3 quest/tests/run_browser_tests.py [--chrome /path/to/chrome] [--shots DIR]
 """
-import argparse, functools, http.server, json, os, sys, threading, time
+import argparse, functools, http.server, json, math, os, socket, sys, tempfile, threading, time
 
 from playwright.sync_api import sync_playwright
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 QUEST = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(QUEST, "helper"))
+import esv_quest_helper as helper_program  # noqa: E402
 IWER = os.path.join(QUEST, "node_modules", "iwer", "build", "iwer.min.js")
 
 
@@ -166,9 +173,9 @@ def main():
                "left trigger confirms, point taken from the right controller", f"{c[-1]['d'] * 100:.2f} cm")
 
         # hold to start again
-        touch((0.3, 1.2, -0.5), hold_ms=1800)
+        touch((0.3, 1.2, -0.5), hold_ms=2300)
         chk.ok(page.evaluate("__esv.state") == "micTop" and page.evaluate("__esv.checks.length") == 0,
-               "holding for 1.8 s starts again")
+               "holding for 2.3 s starts again")
 
         # --------------------------------------------------- 3. emulated Quest 3, hands
         print("Emulated Quest 3, hands")
@@ -207,6 +214,181 @@ def main():
         chk.ok("Mic to wall" in shown and not page.evaluate("document.getElementById('resultsWrap').hidden"),
                "results are listed on the page after leaving see-through")
         chk.ok(not errors, "no page errors", "; ".join(errors)[:400])
+
+        # ------------------------------------------- 3. live map, desktop preview, made-up hotspot
+        print("Live map, desktop preview (hotspot made up by the page at 20 deg left, 10 deg up)")
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        errors = []
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(base + "/index.html?sim&demo=20,10")
+        page.wait_for_function("window.__esv && __esv.state === 'live' && __esv.peak", timeout=15000)
+        page.wait_for_timeout(900)
+        # where a tape measure puts that direction: mic centre 1.5 m up, 1.5 m from the wall
+        ex_x = -1.5 * math.tan(math.radians(20))                       # left of C is negative
+        ex_h = 1.5 + (1.5 / math.cos(math.radians(20))) * math.tan(math.radians(10))
+        pk = page.evaluate("({az: __esv.peak.az, el: __esv.peak.el, x: __esv.peak.x, h: __esv.peak.h})")
+        chk.ok(page.evaluate("__esv.mode") == "live", "the page is in live map mode")
+        chk.ok(near(pk["az"], 20, 0.3) and near(pk["el"], 10, 0.3), "hotspot direction 20 deg left, 10 deg up",
+               f"{pk['az']:.2f}, {pk['el']:.2f}")
+        chk.ok(near(pk["x"], ex_x, 0.01) and near(pk["h"], ex_h, 0.01),
+               "hotspot on the wall where a tape measure says (0.55 m left of C, 1.78 m up)", f"x {pk['x']:.3f}, h {pk['h']:.3f}")
+        chk.ok(page.evaluate("__esv.markerVisible"), "hotspot marker is shown")
+        # the picture itself: red at the hotspot, green a little way off, bare wall far away
+        z = -1.5 + 0.003
+        red = page.evaluate(f"__esv.pixelAt([{ex_x + 0.03}, {ex_h + 0.03}, {z}])")
+        chk.ok(red[0] > 180 and red[1] < 110 and red[2] < 90, "drawn red at the hotspot", str(red))
+        off = 1.62 * math.tan(math.radians(10))                        # 10 deg from the hotspot, seen from the mic
+        green = page.evaluate(f"__esv.pixelAt([{ex_x - off}, {ex_h + 0.02}, {z}])")
+        chk.ok(green[1] > 140 and green[1] > green[0] + 40, "drawn green 10 deg away from it", str(green))
+        bare = page.evaluate(f"__esv.pixelAt([0.8, 1.37, {z}])")
+        chk.ok(abs(bare[0] - 58) < 25 and abs(bare[1] - 66) < 25 and abs(bare[2] - 77) < 25,
+               "nothing drawn 50 deg away (bare wall)", str(bare))
+        st = page.evaluate("__esv.stream")
+        chk.ok(st["demo"] and st["frames"] >= 3 and 4 < st["rate"] < 10, "made-up maps arrive about 7 a second",
+               f"{st['frames']} maps, {st['rate']:.1f} a second")
+        page.screenshot(path=os.path.join(args.shots, "live-preview.png"))
+        chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
+        page.close()
+
+        def xr_context(**kw):
+            c = browser.new_context(viewport={"width": 1280, "height": 800}, **kw)
+            c.add_init_script(path=IWER)
+            c.add_init_script("""
+                window.xrDevice = new IWER.XRDevice(IWER.metaQuest3);
+                window.xrDevice.installRuntime({ forceInstall: true });
+                window.xrDevice.position.set(0.4, 1.6, 1.0);
+            """)
+            return c
+
+        def register_with_controller(pg):
+            def t(pos, hold_ms=120):
+                pg.evaluate(f"xrDevice.controllers.right.position.set({pos[0]}, {pos[1]}, {pos[2]})")
+                pg.wait_for_timeout(450)
+                pg.evaluate("xrDevice.controllers.right.updateButtonValue('trigger', 1)")
+                pg.wait_for_timeout(hold_ms)
+                pg.evaluate("xrDevice.controllers.right.updateButtonValue('trigger', 0)")
+                pg.wait_for_timeout(200)
+            pg.wait_for_function("window.__esv.probeKind !== 'none'", timeout=8000)
+            t((0.0, 1.55, 0.0))
+            t((0.0, 1.5, -1.5))
+            t((1.1, 1.0, -1.5))
+            return t
+
+        # ---------------------------------------- 4. live map, emulated Quest 3, made-up hotspot
+        print("Live map, emulated Quest 3 (hotspot made up by the page)")
+        ctx2 = xr_context()
+        page = ctx2.new_page()
+        errors = []
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(base + "/index.html?demo=20,10")
+        page.wait_for_function("!document.getElementById('startLive').disabled", timeout=15000)
+        chk.ok(page.is_visible("#startLive"), "Start live map button is offered")
+        page.click("#startLive")
+        page.wait_for_function("window.__esv.state === 'micTop'", timeout=15000)
+        touch2 = register_with_controller(page)
+        chk.ok(page.evaluate("__esv.state") == "live", "registration done, live map showing", page.evaluate("__esv.state"))
+        page.wait_for_function("__esv.peak", timeout=5000)
+        page.wait_for_timeout(900)
+        pk = page.evaluate("({x: __esv.peak.x, h: __esv.peak.h})")
+        chk.ok(near(pk["x"], ex_x, 0.01) and near(pk["h"], ex_h, 0.01), "hotspot on the wall where a tape measure says",
+               f"x {pk['x']:.3f}, h {pk['h']:.3f}")
+        touch2((ex_x, ex_h, -1.5))                                   # touch the hotspot itself
+        touch2((ex_x + 0.25, ex_h, -1.5))                            # 25 cm to the right of it
+        lc = page.evaluate("__esv.liveChecks.map(c => ({d: c.d, deg: c.deg, pass: c.pass}))")
+        chk.ok(len(lc) == 2 and lc[0]["d"] < 0.01 and lc[0]["pass"], "touching the hotspot reads under 1 cm, PASS",
+               f"{lc[0]['d'] * 100:.2f} cm" if lc else "no check")
+        chk.ok(len(lc) == 2 and near(lc[1]["d"], 0.25, 0.01) and lc[1]["deg"] > 5 and not lc[1]["pass"],
+               "touching 25 cm off reads 25 cm and more than 5 deg, OVER",
+               f"{lc[1]['d'] * 100:.1f} cm, {lc[1]['deg']:.1f} deg" if len(lc) == 2 else "no check")
+        text = page.evaluate("__esv.resultsText()")
+        chk.ok("live map" in text and "Hotspot checks (2)" in text, "results text lists the hotspot checks")
+        page.screenshot(path=os.path.join(args.shots, "live-emulator.png"))
+        touch2((0.3, 1.2, -0.5), hold_ms=2300)
+        chk.ok(page.evaluate("__esv.state") == "micTop", "holding for 2.3 s starts registration again")
+        page.evaluate("xrDevice.activeSession.end()")
+        page.wait_for_function("window.__esv.state === 'idle'", timeout=8000)
+        chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
+        ctx2.close()
+
+        # -------------------------------------------- 5. live map end to end, through the helper
+        print("Live map end to end: plug-in packets -> helper -> emulated Quest 3")
+        with tempfile.TemporaryDirectory() as cert_dir:
+            hp = helper_program.Helper(udp_port=0, https_port=0, http_port=0, bind="127.0.0.1",
+                                       page_dir=QUEST, cert_dir=cert_dir, quiet=True).start()
+            sending = threading.Event()
+            stop_sender = threading.Event()
+            direction = {"az": -25.0, "el": 0.0}
+
+            def sender():
+                demo = helper_program.DemoMap()
+                u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                while not stop_sender.wait(0.14):
+                    if sending.is_set():
+                        u.sendto(demo.packet(0.0, (direction["az"], direction["el"])), ("127.0.0.1", hp.udp_port))
+                u.close()
+            threading.Thread(target=sender, daemon=True).start()
+
+            ctx3 = xr_context(ignore_https_errors=True)
+            page = ctx3.new_page()
+            errors = []
+            page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(f"http://127.0.0.1:{hp.http_port}/")
+            chk.ok(page.url == f"https://127.0.0.1:{hp.https_port}/", "the short http address forwards to the https page", page.url)
+            page.wait_for_function("window.__esv && __esv.helperPresent", timeout=15000)
+            chk.ok(True, "the page knows it is served by the helper")
+            page.wait_for_function("__esv.stream.connected", timeout=10000)
+            page.wait_for_timeout(1800)
+            st = page.evaluate("__esv.stream")
+            shown = page.inner_text("#liveStatus")
+            chk.ok(st["connected"] and not st["fresh"] and "No map arriving" in shown,
+                   "with the plug-in silent, the page says no map is arriving", shown)
+            sending.set()
+            page.wait_for_function("__esv.stream.frames > 12", timeout=15000)
+            st = page.evaluate("__esv.stream")
+            shown = page.inner_text("#liveStatus")
+            chk.ok(st["fresh"] and 4 < st["rate"] < 10, "maps arrive about 7 a second", f"{st['rate']:.1f} a second")
+            chk.ok(st["mode"] == "PWD" and "a second" in shown, "the page shows the map mode and rate", shown)
+            chk.ok(st["delayMs"] is not None and -5 <= st["delayMs"] < 250,
+                   "age of a map on arrival is measured (same machine: small)",
+                   "not measured" if st["delayMs"] is None else f"{st['delayMs']:.0f} ms")
+            page.click("#startLive")
+            page.wait_for_function("window.__esv.state === 'micTop'", timeout=15000)
+            touch3 = register_with_controller(page)
+            chk.ok(page.evaluate("__esv.state") == "live", "registration done, live map showing")
+            page.wait_for_function("__esv.peak", timeout=5000)
+            page.wait_for_timeout(1000)
+            pk = page.evaluate("({az: __esv.peak.az, el: __esv.peak.el, x: __esv.peak.x, h: __esv.peak.h})")
+            chk.ok(near(pk["az"], -25, 0.4) and near(pk["el"], 0, 0.4), "hotspot from the helper's map: 25 deg right, level",
+                   f"{pk['az']:.2f}, {pk['el']:.2f}")
+            chk.ok(near(pk["x"], 1.5 * math.tan(math.radians(25)), 0.015) and near(pk["h"], 1.5, 0.015),
+                   "on the wall 0.70 m right of C at mic height", f"x {pk['x']:.3f}, h {pk['h']:.3f}")
+            direction["az"], direction["el"] = 15.0, -10.0           # the source moves
+            page.wait_for_timeout(1800)
+            pk = page.evaluate("({az: __esv.peak.az, el: __esv.peak.el})")
+            chk.ok(near(pk["az"], 15, 0.5) and near(pk["el"], -10, 0.5), "the hotspot follows when the source moves",
+                   f"{pk['az']:.2f}, {pk['el']:.2f}")
+            page.screenshot(path=os.path.join(args.shots, "live-helper.png"))
+            sending.clear()                                          # plug-in window closed
+            page.wait_for_timeout(2200)
+            st = page.evaluate("__esv.stream")
+            chk.ok(not st["fresh"] and not page.evaluate("__esv.markerVisible"),
+                   "when the maps stop, the page says so and hides the hotspot marker")
+            sending.set()
+            page.wait_for_function("__esv.stream.fresh && __esv.markerVisible", timeout=8000)
+            chk.ok(True, "and carries on when they start again")
+            chk.ok(not errors, "no page errors while the helper is running", "; ".join(errors)[:300])
+            hp.stop()                                                # helper closed
+            page.wait_for_function("!__esv.stream.connected", timeout=10000)
+            page.wait_for_timeout(1500)
+            chk.ok(page.evaluate("__esv.state") == "live" and "helper" in page.evaluate("document.getElementById('liveStatus').textContent"),
+                   "when the helper is closed, the page keeps running and says it lost the helper",
+                   page.evaluate("document.getElementById('liveStatus').textContent"))
+            stop_sender.set()
+            ctx3.close()
+
         browser.close()
 
     srv.shutdown()
