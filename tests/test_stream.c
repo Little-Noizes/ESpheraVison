@@ -111,10 +111,10 @@ int main(void)
 
     printf("Packet layout\n");
     {
-        float small[8];
-        small[0] = 0.0f; small[1] = 0.25f; small[2] = 0.5f; small[3] = 1.0f;
-        small[4] = -1.0f; small[5] = 2.0f; small[6] = (float)NAN; small[7] = 0.999f;
-        n = esv_stream_build_packet(packet, sizeof(packet), small, 4, 2, 360.0f, 180.0f, 1, 7u, 0x1234u);
+        float example[8];   /* not "small": the Windows headers define that word */
+        example[0] = 0.0f; example[1] = 0.25f; example[2] = 0.5f; example[3] = 1.0f;
+        example[4] = -1.0f; example[5] = 2.0f; example[6] = (float)NAN; example[7] = 0.999f;
+        n = esv_stream_build_packet(packet, sizeof(packet), example, 4, 2, 360.0f, 180.0f, 1, 7u, 0x1234u);
         check(n == sizeof(GOLDEN), "example packet is 40 bytes");
         check(n == sizeof(GOLDEN) && memcmp(packet, GOLDEN, sizeof(GOLDEN)) == 0,
               "example packet matches the fixed bytes (values clamp to 0..1, not-a-number goes to 0)");
