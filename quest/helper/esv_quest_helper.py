@@ -869,6 +869,9 @@ def client_context(cert_path):
     return ctx
 
 
+SELFTEST_CHECKS = 5
+
+
 def selftest():
     """Starts everything on this computer only, sends itself one map and reads it back as the page would."""
     import tempfile
@@ -946,7 +949,7 @@ def selftest():
                   "a map sent to the helper reaches the page unchanged")
         finally:
             h.stop()
-    ok = all(results) and len(results) == 4
+    ok = all(results) and len(results) == SELFTEST_CHECKS       # every check ran, and every one passed
     print(f"\n{sum(results)} of {len(results)} checks passed", flush=True)
     return 0 if ok else 1
 

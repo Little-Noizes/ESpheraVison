@@ -339,7 +339,7 @@ How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
 | `stream.js` | reading the map messages, finding the hotspot, the clock exchange, and the background limit. No 3D library, tested on its own |
 | `room.js` | the surfaces of the room: from the headset's scan, or the touched wall, floor and dome without one. No 3D library, tested on its own |
 | `helper/esv_quest_helper.py` | the helper program. Python 3.9 or newer, needs the `cryptography` package |
-| `helper/test_helper.py` | 22 tests of the helper |
+| `helper/test_helper.py` | 23 tests of the helper |
 | `helper/collect_licences.py`, `helper/THIRD-PARTY.txt` | used when the helper is packed for Windows |
 | `vendor/three/` | three.js 0.160.0 (MIT), copied in so the page needs no other site and works on a site with no internet |
 | `tests/geometry.test.mjs`, `tests/stream.test.mjs`, `tests/room.test.mjs` | 45 maths checks, run with Node |
@@ -390,7 +390,7 @@ maths 33 of 33, helper 20 of 20, page 100 of 100 (0.3.1: helper 22 of 22, page 1
 test 24 of 24, the map scale test 13 of 13 and the background limit test 13 of 13.
 
 Recorded result, 27 Dec 2026, same cloud session, page and helper 0.4.0 (whole room):
-maths 45 of 45, helper 22 of 22, helper self test 5 of 5 (new: every file the page loads
+maths 45 of 45, helper 23 of 23, helper self test 5 of 5 (new: every file the page loads
 is in the package), page 147 of 147. The plug-in is unchanged.
 
 What the tests prove:

@@ -236,6 +236,17 @@ class HelperTests(unittest.TestCase):
             self.assertIn(kind, ctype, path)
             self.assertGreater(len(body), 100, path)
 
+    def test_self_test_passes_and_says_so(self):
+        # The packed program is checked on the build machine by its exit code, so the code must be 0
+        # when every check passes. (0.4.0 added a check and at first still expected four: GitHub run 51961213948.)
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = H.selftest()
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn(f"{H.SELFTEST_CHECKS} of {H.SELFTEST_CHECKS} checks passed", out.getvalue())
+        self.assertNotIn("FAIL", out.getvalue())
+
     def test_other_files_are_not_served(self):
         for path in ("/helper/esv_quest_helper.py", "/tests/run_browser_tests.py", "/node_modules/iwer/package.json",
                      "/../helper/esv_quest_helper.py", "/%2e%2e/README.md", "/README.md", "/.gitignore",
