@@ -206,7 +206,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force stage/page | Out-Null
-          Copy-Item quest/index.html, quest/app.js, quest/geometry.js, quest/stream.js stage/page/
+          Copy-Item quest/index.html, quest/app.js, quest/geometry.js, quest/stream.js, quest/room.js stage/page/
           Copy-Item -Recurse quest/vendor stage/page/
           python -m PyInstaller --noconfirm --clean --onedir --console --name ESpheraVisionQuestHelper `
             --add-data "stage/page;page" --distpath helper-dist --workpath helper-build `

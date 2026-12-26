@@ -229,7 +229,7 @@ class HelperTests(unittest.TestCase):
         self.assertIn("text/html", ctype)
         self.assertIn(b"ESpheraVision", body)
         self.assertIn(b'<meta name="esv-helper" content="' + H.VERSION.encode() + b'">', body)   # the page looks for this
-        for path, kind in (("/app.js", "javascript"), ("/geometry.js", "javascript"), ("/stream.js", "javascript"),
+        for path, kind in (("/app.js", "javascript"), ("/geometry.js", "javascript"), ("/stream.js", "javascript"), ("/room.js", "javascript"),
                            ("/vendor/three/three.module.min.js", "javascript")):
             status, ctype, body = self.get(path)
             self.assertEqual(status, 200, path)

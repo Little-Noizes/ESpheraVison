@@ -15,6 +15,15 @@ Browser tests for the Quest see-through page, with no headset.
      step included.
   6. The same with maps as plug-in 0.2.0 sent them (no levels): no background step, and the
      page says why.
+  7. Whole room (roadmap Phase 6b), desktop preview with a made-up scan of a room: the hotspot
+     is drawn on the side wall, the ceiling, the floor and the wall behind, read back from the
+     picture. Without a scan: on the front wall and the floor, and on a dome for every other
+     direction, the three joining up with no step.
+  8. Whole room, emulated Quest 3 with a room scan given the way a headset gives it (walls,
+     floor, ceiling and a table): the page uses the scan, leaves the table out, checks a
+     loudspeaker standing clear of the walls, and copes when the scan changes.
+  9. Whole room, emulated Quest 3 with no scan: the page offers to scan the room, and carries
+     on without one when asked to or when the headset refuses.
 
 These tests prove the page logic. They do not prove tracking accuracy or how the
 see-through picture lines up: that is what the test on the real headset is for.
@@ -349,6 +358,105 @@ def main():
         chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
         page.close()
 
+        # ------------------------------------- 7. whole room, desktop preview, made-up room scan
+        print("Whole room, desktop preview (made-up scan of a room 4.4 m x 4 m x 2.6 m)")
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        errors = []
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(base + "/index.html?sim&simroom&demo=20,10")
+        page.wait_for_function("window.__esv && __esv.state === 'live' && __esv.peak", timeout=20000)
+        page.wait_for_timeout(1200)
+        rm = page.evaluate("__esv.room")
+        chk.ok(rm["scanned"] == 6 and rm["meshes"] == 6 and rm["surfaces"].count("wall") == 4 and "4 walls, floor, ceiling (headset scan)" in rm["line"],
+               "the scan gives four walls, the floor and the ceiling, each drawn on", rm["line"])
+        chk.ok(not rm["wallKept"] and rm["surfaces"].count("front wall") == 0 and rm["surfaces"].count("floor") == 1,
+               "the wall taken by touch and the floor are not drawn twice: the scan has them")
+        chk.ok(rm["share"] > 0.995 and not rm["dome"], "a closed room meets every direction, so there is no dome", f"{rm['share'] * 100:.1f} %")
+        pk = page.evaluate("__esv.peak")
+        fx = -1.52 * math.tan(math.radians(20))                        # the scanned front wall is 2 cm behind the touched one
+        fh = 1.5 + (1.52 / math.cos(math.radians(20))) * math.tan(math.radians(10))
+        chk.ok(pk["front"] and near(pk["x"], fx, 0.01) and near(pk["h"], fh, 0.01) and "left of C" in page.evaluate("__esv.hotspotLine"),
+               "a hotspot on the front wall is still given in tape measure terms", page.evaluate("__esv.hotspotLine"))
+
+        def source_at(az, el, cam, look):
+            page.evaluate(f"__esv.demo.at = {{az: {az}, el: {el}}}")
+            page.evaluate(f"__esv.lookFrom({list(cam)}, {list(look)})")
+            page.wait_for_timeout(1700)
+            return page.evaluate("__esv.peak"), page.evaluate("__esv.hotspotLine")
+
+        def is_red(px):
+            return px[0] > 180 and px[1] < 110 and px[2] < 90
+
+        def is_bare(px):                                                # the preview's background
+            return px[0] < 80 and px[1] < 90 and px[2] < 100 and abs(px[0] - px[1]) < 30
+
+        # the mic is at (0, 1.5, 0) and faces -z: its left is -x
+        pk, line = source_at(90, 0, (1.6, 1.7, 1.2), (-2.2, 1.4, 0))
+        px = page.evaluate("__esv.pixelAt([-2.197, 1.53, 0.03])")
+        chk.ok(pk["where"] == "wall" and not pk["front"] and near(pk["p"][0], -2.2, 0.01) and near(pk["p"][1], 1.5, 0.03) and near(pk["p"][2], 0, 0.03),
+               "a source on the mic's left: the hotspot is on the left wall, level with the mic", str([round(v, 3) for v in pk["p"]]))
+        chk.ok("the wall on the mic's left" in line and "2.2 m from the mic" in line, "the panel says which wall and how far", line)
+        chk.ok(is_red(px) and page.evaluate("__esv.markerVisible") and page.evaluate("__esv.room.beam"),
+               "drawn red on the left wall, with the cross and the beam from the mic", str(px))
+        page.screenshot(path=os.path.join(args.shots, "room-left-wall.png"))
+        px = page.evaluate(f"__esv.pixelAt([{fx + 0.03}, {fh + 0.03}, -1.517])")
+        chk.ok(not is_red(px), "and no longer on the front wall", str(px))
+
+        pk, line = source_at(0, 70, (1.2, 0.6, 2.0), (0, 2.6, -0.4))
+        cz = -1.1 / math.tan(math.radians(70))
+        px = page.evaluate(f"__esv.pixelAt([0.03, 2.597, {cz + 0.03}])")
+        chk.ok(pk["where"] == "ceiling" and near(pk["p"][1], 2.6, 0.001) and near(pk["p"][2], cz, 0.03) and "on the ceiling" in line and is_red(px),
+               "a source overhead: the hotspot is on the ceiling, drawn red there", f"{line} {px}")
+
+        pk, line = source_at(-45, -50, (-1.5, 2.2, 1.8), (0.89, 0, -0.89))
+        g = 1.5 / math.tan(math.radians(50)) * math.sin(math.radians(45))
+        px = page.evaluate(f"__esv.pixelAt([{g + 0.03}, 0.003, {-g + 0.03}])")
+        chk.ok(pk["where"] == "floor" and near(pk["p"][0], g, 0.04) and near(pk["p"][2], -g, 0.04) and "on the floor" in line and is_red(px),
+               "a source low down on the right: the hotspot is on the floor, drawn red there", f"{line} {px}")
+
+        pk, line = source_at(180, 0, (1.4, 1.7, -1.0), (0, 1.5, 2.5))
+        px = page.evaluate("__esv.pixelAt([0.03, 1.53, 2.497])")
+        chk.ok(pk["where"] == "wall" and near(pk["p"][2], 2.5, 0.001) and near(pk["p"][0], 0, 0.05) and "the wall behind the mic" in line
+               and "straight behind" in line and is_red(px), "a source behind the mic: the hotspot is on the back wall, drawn red there", f"{line} {px}")
+        page.screenshot(path=os.path.join(args.shots, "room-back-wall.png"))
+
+        # without a scan: the front wall as before, the floor, and a dome round the mic for every other direction
+        page.evaluate("__esv.setRoom(null)")
+        page.wait_for_timeout(1000)
+        rm = page.evaluate("__esv.room")
+        chk.ok(rm["scanned"] == 0 and rm["dome"] and rm["wallKept"] and rm["surfaces"] == ["front wall", "floor"]
+               and "front wall, floor and dome (no room scan)" in rm["line"] and near(rm["reach"], 3.0, 1e-6) and 0.40 < rm["share"] < 0.52,
+               "scan taken away: the front wall and the floor, out to 3 m, plus a dome of 3 m",
+               f"{rm['line']}, wall and floor cover {rm['share'] * 100:.0f} % of directions")
+        pk, line = source_at(180, 0, (1.6, 1.7, 0.6), (0, 1.5, 3.0))
+        px = page.evaluate("__esv.pixelAt([0.02, 1.52, 3.0])")
+        chk.ok(pk["where"] == "dome" and near(pk["range"], 3.0, 0.001) and near(pk["p"][2], 3.0, 0.01) and "on the dome" in line and is_red(px),
+               "a source behind the mic now shows on the dome, 3 m out, drawn red there", f"{line} {px}")
+        page.screenshot(path=os.path.join(args.shots, "room-dome.png"))
+        # The wall, the floor and the dome join up. The front wall is 3 m from the mic at 60 deg to the side:
+        # up to there the hotspot is on the wall, past it on the dome, and at the join both are the same place.
+        cam = (0.0, 1.6, 0.6)
+        for az, want, label in ((55, "wall", "55 deg left: still on the front wall"), (60, "join", "60 deg left: at the join"),
+                                (65, "dome", "65 deg left: on the dome")):
+            a = math.radians(az)
+            wall_pt = (-1.5 * math.tan(a), 1.5, -1.5)
+            dome_pt = (-3 * math.sin(a), 1.5, -3 * math.cos(a))
+            exp = wall_pt if want != "dome" else dome_pt
+            pk, line = source_at(az, 0, cam, exp)
+            px = page.evaluate(f"__esv.pixelAt([{exp[0] + 0.02}, 1.53, {exp[2] + (0.0 if want == 'dome' else 0.003)}])")
+            where_ok = (pk["front"] if want == "wall" else pk["where"] == "dome" if want == "dome" else True)
+            dist = math.dist(pk["p"], exp)
+            chk.ok(where_ok and dist < 0.05 and is_red(px), label + ", drawn red there",
+                   f"{pk['where']}, {dist * 100:.1f} cm from where it should be, {px}")
+        pk, line = source_at(0, -60, (1.0, 1.6, 1.0), (0, 0, -0.87))
+        fz = -1.5 / math.tan(math.radians(60))
+        px = page.evaluate(f"__esv.pixelAt([0.03, 0.003, {fz + 0.03}])")
+        chk.ok(pk["where"] == "floor" and near(pk["p"][2], fz, 0.03) and near(pk["p"][1], 0, 0.001) and "on the floor" in line and is_red(px),
+               "a source low down ahead shows on the floor, with no scan", f"{line} {px}")
+        chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
+        page.close()
+
         def xr_context(**kw):
             c = browser.new_context(viewport={"width": 1280, "height": 800}, **kw)
             c.add_init_script(path=IWER)
@@ -410,7 +518,9 @@ def main():
         chk.ok(page.evaluate("__esv.state") == "bgListen", "a press while listening does nothing")
         page.wait_for_function("__esv.state === 'live'", timeout=8000)
         b = page.evaluate("__esv.background")
-        chk.ok(b["set"] and page.evaluate("__esv.flash") == "Background set" and 12 <= b["maps"] <= 26,
+        # at full speed 3 s gives about 21 maps. A test machine drawing without a graphics card gives fewer.
+        # 8 is the fewest the page itself accepts for a 3 s listen.
+        chk.ok(b["set"] and page.evaluate("__esv.flash") == "Background set" and 8 <= b["maps"] <= 26,
                "after 3 seconds the background is set and the panel says so", f"{b['maps']} maps")
         chk.ok(page.evaluate("__esv.state") == "live", "live map showing", page.evaluate("__esv.state"))
         page.wait_for_function("__esv.peak", timeout=5000)
@@ -461,6 +571,222 @@ def main():
         page.wait_for_function("window.__esv.state === 'idle'", timeout=8000)
         chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
         ctx2.close()
+
+        # A room scan for the emulator, given the way a headset gives it: each plane has a place
+        # and a turn (its own y axis is its normal) and its corners in its own x-z plane.
+        # The room: 4.4 m wide, 4 m deep, 2.6 m high, front wall 2 cm behind the touched one. Plus a table.
+        ROOM_SCAN = """
+            class FakeRoom {
+              constructor() { this.trackedPlanes = new Set(); this.trackedMeshes = new Set(); this._c = null; }
+              get environmentCanvas() { if (!this._c) this._c = document.createElement('canvas'); return this._c; }
+              render() {}
+            }
+            window.xrDevice.installSEM(FakeRoom);
+            window.__planes = {};
+            window.__addPlane = (name, label, pos, quat, halfX, halfZ) => {
+              const pt = (x, z) => new DOMPointReadOnly(x, 0, z, 1);
+              const poly = [pt(-halfX, -halfZ), pt(halfX, -halfZ), pt(halfX, halfZ), pt(-halfX, halfZ), pt(-halfX, -halfZ)];
+              const plane = new IWER.NativePlane(new IWER.XRRigidTransform(
+                { x: pos[0], y: pos[1], z: pos[2], w: 1 }, { x: quat[0], y: quat[1], z: quat[2], w: quat[3] }), poly, label);
+              window.__planes[name] = plane;
+              window.xrDevice.sem.trackedPlanes.add(plane);
+            };
+            window.__addRoom = () => {
+              const h = Math.SQRT1_2;
+              __addPlane('floor', 'floor', [0, 0, 0.49], [0, 0, 0, 1], 2.2, 2.01);
+              __addPlane('ceiling', 'ceiling', [0, 2.6, 0.49], [1, 0, 0, 0], 2.2, 2.01);
+              __addPlane('front', 'wall', [0, 1.3, -1.52], [h, 0, 0, h], 2.2, 1.3);
+              __addPlane('back', 'wall', [0, 1.3, 2.5], [-h, 0, 0, h], 2.2, 1.3);
+              __addPlane('left', 'wall', [-2.2, 1.3, 0.49], [0, 0, -h, h], 1.3, 2.01);
+              __addPlane('right', 'wall', [2.2, 1.3, 0.49], [0, 0, h, h], 1.3, 2.01);
+              __addPlane('table', 'table', [1.0, 0.75, 0.5], [0, 0, 0, 1], 0.6, 0.4);
+            };
+        """
+
+        # ------------------------------------ 8. whole room, emulated Quest 3 with a room scan
+        print("Whole room, emulated Quest 3 (room scan given as a headset gives it)")
+        ctx_r = xr_context()
+        ctx_r.add_init_script(ROOM_SCAN + "window.__addRoom();")
+        page = ctx_r.new_page()
+        errors = []
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(base + "/index.html?demo=20,10&bg=3")
+        page.wait_for_function("!document.getElementById('startLive').disabled", timeout=15000)
+        page.click("#startLive")
+        t0 = time.monotonic()
+        page.wait_for_function("window.__esv.state === 'micTop'", timeout=15000)
+        waited = time.monotonic() - t0
+        rm = page.evaluate("__esv.room")
+        chk.ok(rm["feature"] and rm["seen"] == 7 and rm["scanned"] == 6,
+               "the headset's scan is read: 7 planes, of which the 6 of the room are used and the table is left out",
+               f"{rm['seen']} seen, {rm['scanned']} used")
+        chk.ok(waited < 2.5 and "Room scan: 4 walls, floor, ceiling" in page.evaluate("__esv.flash"),
+               "with a scan there the page goes straight on to the three points, and says what it found",
+               f"{waited:.1f} s, '{page.evaluate('__esv.flash')}'")
+        touch3 = register_with_controller(page)
+
+        def press3(hold_ms=120):
+            page.evaluate("xrDevice.controllers.left.updateButtonValue('trigger', 1)")
+            page.wait_for_timeout(hold_ms)
+            page.evaluate("xrDevice.controllers.left.updateButtonValue('trigger', 0)")
+            page.wait_for_timeout(200)
+
+        chk.ok(page.evaluate("__esv.state") == "bgReady", "after the three points: the background step, as before")
+        press3()
+        page.wait_for_function("__esv.state === 'live' && __esv.peak", timeout=15000)
+        page.wait_for_timeout(1200)
+        rm = page.evaluate("__esv.room")
+        chk.ok(rm["meshes"] == 6 and not rm["dome"] and not rm["wallKept"] and rm["share"] > 0.995,
+               "the map is drawn on the six scanned surfaces, with no dome and no second front wall", rm["line"])
+        pk = page.evaluate("__esv.peak")
+        chk.ok(pk["front"] and near(pk["az"], 20, 0.4) and near(pk["el"], 10, 0.4) and near(pk["p"][2], -1.52, 0.001),
+               "hotspot on the scanned front wall, 20 deg left and 10 deg up", f"{pk['az']:.2f}, {pk['el']:.2f}, z {pk['p'][2]:.3f}")
+        touch3((pk["p"][0], pk["p"][1], -1.5))                          # a finger on the real wall, 2 cm in front of the scanned one
+        lc = page.evaluate("__esv.liveChecks.map(c => ({d: c.d, deg: c.deg, pass: c.pass, near: c.near, front: c.front, off: c.off}))")
+        chk.ok(len(lc) == 1 and lc[0]["near"] and lc[0]["front"] and lc[0]["d"] < 0.01 and lc[0]["pass"] and near(lc[0]["off"], 0.02, 0.003),
+               "touching the hotspot on the front wall reads under 1 cm, PASS", f"{lc[0]['d'] * 100:.2f} cm" if lc else "no check")
+
+        # the source moves to the mic's left: the hotspot goes to the left wall
+        page.evaluate("__esv.demo.at = {az: 90, el: 0}")
+        page.wait_for_timeout(1700)
+        pk = page.evaluate("__esv.peak")
+        line = page.evaluate("__esv.hotspotLine")
+        chk.ok(pk and pk["where"] == "wall" and not pk["front"] and near(pk["p"][0], -2.2, 0.001) and near(pk["p"][2], 0, 0.04)
+               and "the wall on the mic's left" in line, "source on the left: hotspot on the scanned left wall", line)
+        # a loudspeaker on a stand, 1 m from the mic, on the line to the hotspot: not on any wall
+        touch3((-1.0, 1.5, 0.0))
+        # and a point 10 degrees off that line
+        touch3((-math.sin(math.radians(80)), 1.5, -math.cos(math.radians(80))))
+        lc = page.evaluate("__esv.liveChecks.map(c => ({d: c.d, deg: c.deg, pass: c.pass, near: c.near, front: c.front, range: c.range}))")
+        chk.ok(len(lc) == 3 and not lc[1]["near"] and lc[1]["deg"] < 1.0 and lc[1]["d"] < 0.02 and lc[1]["pass"] and near(lc[1]["range"], 1.0, 0.01),
+               "a point 1 m from the mic on the line to the hotspot: under 1 deg, the beam passes within 2 cm, PASS",
+               f"{lc[1]['deg']:.2f} deg, {lc[1]['d'] * 100:.1f} cm" if len(lc) == 3 else "no check")
+        chk.ok(len(lc) == 3 and not lc[2]["near"] and near(lc[2]["deg"], 10, 0.8) and near(lc[2]["d"], math.sin(math.radians(10)), 0.015) and not lc[2]["pass"],
+               "a point 10 deg off the line, 1 m out: reads 10 deg and 17 cm from the beam, OVER",
+               f"{lc[2]['deg']:.2f} deg, {lc[2]['d'] * 100:.1f} cm" if len(lc) == 3 else "no check")
+        text = page.evaluate("__esv.resultsText()")
+        chk.ok("Drawn on: 4 walls, floor, ceiling (headset scan)" in text and "100 % of all directions" in text
+               and "the line from the mic to the hotspot passes" in text and "Hotspot checks (3)" in text
+               and "7 planes (ceiling 1, floor 1, table 1, wall 4)" in text,
+               "results text says what the map was drawn on, what the headset's scan held, and lists the three checks")
+        page.screenshot(path=os.path.join(args.shots, "room-emulator.png"))
+
+        # the scan changes while running: the left wall goes
+        page.evaluate("xrDevice.sem.trackedPlanes.delete(__planes.left)")
+        page.wait_for_function("__esv.room.scanned === 5", timeout=5000)
+        page.wait_for_timeout(1500)
+        rm = page.evaluate("__esv.room")
+        pk = page.evaluate("__esv.peak")
+        chk.ok(rm["meshes"] == 5 and rm["dome"] and rm["share"] < 0.995 and pk and pk["where"] == "dome",
+               "when a wall drops out of the scan the dome fills the gap, and the hotspot is shown on it",
+               f"{rm['line']}; hotspot on {pk['where'] if pk else None}")
+        page.evaluate("xrDevice.sem.trackedPlanes.add(__planes.left)")
+        page.wait_for_function("__esv.room.scanned === 6 && !__esv.room.dome", timeout=5000)
+        page.wait_for_timeout(1500)
+        pk = page.evaluate("__esv.peak")
+        chk.ok(pk and pk["where"] == "wall" and near(pk["p"][0], -2.2, 0.001), "and when the wall comes back the hotspot is on the wall again")
+        # taking the three points again keeps the scan
+        press3(4300)
+        chk.ok(page.evaluate("__esv.state") == "micTop" and page.evaluate("__esv.room.scanned") == 6,
+               "holding for 4.3 s takes the three points again, without asking for the room scan again")
+        page.evaluate("xrDevice.activeSession.end()")
+        page.wait_for_function("window.__esv.state === 'idle'", timeout=8000)
+        chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
+        ctx_r.close()
+
+        # ------------------------------------- 9. whole room, emulated Quest 3 with no scan yet
+        print("Whole room, emulated Quest 3 (no scan of the room yet)")
+        CAPTURE = """
+            window.__capture = { asked: 0, mode: 'ok' };
+            const patch = () => {
+              if (!window.XRSession || XRSession.prototype.initiateRoomCapture) return;
+              XRSession.prototype.initiateRoomCapture = function () {
+                window.__capture.asked++;
+                if (window.__capture.mode === 'refuse') return Promise.reject(new Error('not allowed'));
+                setTimeout(() => window.__addRoom(), 700);          // the scan arrives a little later
+                return Promise.resolve();
+              };
+            };
+            patch();
+        """
+        ctx_n = xr_context()
+        ctx_n.add_init_script(ROOM_SCAN + CAPTURE)
+        page = ctx_n.new_page()
+        errors = []
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+
+        def start_live(query="demo=20,10&bg=3", with_room=False):
+            page.goto(base + "/index.html?" + query)                    # a fresh page: the emulator starts with no scan
+            page.wait_for_function("!document.getElementById('startLive').disabled", timeout=15000)
+            if with_room:
+                page.evaluate("__addRoom()")
+            page.click("#startLive")
+
+        start_live()
+        page.wait_for_function("window.__esv.state === 'roomCheck'", timeout=8000)
+        chk.ok("Looking for the room scan" in page.evaluate("__esv.panelText"), "first the page looks for a scan of the room")
+        page.wait_for_function("window.__esv.state === 'roomAsk'", timeout=8000)
+        txt = page.evaluate("__esv.panelText")
+        chk.ok("No scan of this room" in txt and "To scan the room now" in txt and "carry on without a scan" in txt
+               and page.evaluate("__esv.room.canCapture"), "no scan: the page offers to scan the room, or to carry on without", txt[:90])
+        chk.ok(page.evaluate("__esv.holdText(2500)") == "carry on without a scan of the room", "holding for 2 s there means carry on without")
+        press3()
+        chk.ok(page.evaluate("__esv.state") == "roomWait" and page.evaluate("__capture.asked") == 1
+               and "Scanning the room" in page.evaluate("__esv.panelText"), "one press asks the headset to scan the room, once")
+        page.wait_for_function("window.__esv.state === 'micTop'", timeout=8000)
+        chk.ok(page.evaluate("__esv.room.scanned") == 6 and "Room scan: 4 walls, floor, ceiling" in page.evaluate("__esv.flash"),
+               "when the scan arrives the page carries on to the three points by itself")
+        page.evaluate("xrDevice.activeSession.end()")
+        page.wait_for_function("window.__esv.state === 'idle'", timeout=8000)
+
+        # carrying on without a scan
+        start_live()
+        page.wait_for_function("window.__esv.state === 'roomAsk'", timeout=8000)
+        press3(2300)
+        chk.ok(page.evaluate("__esv.state") == "micTop" and page.evaluate("__capture.asked") == 0 and "No room scan" in page.evaluate("__esv.flash"),
+               "holding for 2.3 s carries on without a scan, and the headset is not asked")
+        register_with_controller(page)
+        press3(2300)                                                    # no background step either
+        page.wait_for_function("__esv.state === 'live' && __esv.peak", timeout=8000)
+        rm = page.evaluate("__esv.room")
+        text = page.evaluate("__esv.resultsText()")
+        chk.ok(rm["dome"] and rm["wallKept"] and rm["scanned"] == 0 and "front wall, floor and dome (no room scan)" in rm["line"]
+               and "No room scan: step skipped" in text and "dome of 3.0 m radius" in text,
+               "without a scan: the front wall, the floor and the dome, and the results say why", rm["line"])
+        page.evaluate("xrDevice.activeSession.end()")
+        page.wait_for_function("window.__esv.state === 'idle'", timeout=8000)
+
+        # the headset refuses to scan
+        start_live()
+        page.wait_for_function("window.__esv.state === 'roomAsk'", timeout=8000)
+        page.evaluate("__capture.mode = 'refuse'")
+        press3()
+        page.wait_for_function("window.__esv.state === 'micTop'", timeout=5000)
+        chk.ok("did not start a room scan (not allowed)" in page.evaluate("__esv.message"),
+               "if the headset refuses the scan the page says so and carries on", page.evaluate("__esv.message"))
+        page.evaluate("xrDevice.activeSession.end()")
+        page.wait_for_function("window.__esv.state === 'idle'", timeout=8000)
+
+        # turned off in the address: the page does not ask the headset for the scan at all
+        start_live("demo=20,10&bg=3&room=0&dome=0", with_room=True)
+        page.wait_for_function("window.__esv.state === 'micTop'", timeout=8000)
+        register_with_controller(page)
+        press3(2300)
+        page.wait_for_function("__esv.state === 'live' && __esv.peak", timeout=8000)
+        rm = page.evaluate("__esv.room")
+        chk.ok(not rm["feature"] and rm["scanned"] == 0 and not rm["dome"] and rm["surfaces"] == ["front wall"] and rm["line"] == "front wall only",
+               "?room=0&dome=0: the front wall only, as it was up to 0.3", rm["line"])
+        page.evaluate("__esv.demo.at = {az: 150, el: 0}")
+        page.wait_for_timeout(1700)
+        chk.ok(page.evaluate("__esv.peak") is None and not page.evaluate("__esv.markerVisible")
+               and "not on a known surface" in page.evaluate("__esv.hotspotLine"),
+               "and a source behind the mic then has no hotspot, as before", page.evaluate("__esv.hotspotLine"))
+        page.evaluate("xrDevice.activeSession.end()")
+        page.wait_for_function("window.__esv.state === 'idle'", timeout=8000)
+        chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
+        ctx_n.close()
 
         # -------------------------------------------- 5. live map end to end, through the helper
         print("Live map end to end: plug-in packets -> helper -> emulated Quest 3")

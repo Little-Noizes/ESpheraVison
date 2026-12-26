@@ -25,6 +25,14 @@ that background. The maths in `core/` is unchanged. What it is, what was tried a
 what is left of the roadmap's Phase 2 is in
 [quest/README.md](../../quest/README.md#the-background-limit-roadmap-phase-2a-page-helper-and-plug-in-030).
 
+Phase 6b, whole room (27 Dec 2026, headset page and helper 0.4.0, plug-in unchanged at
+0.3.0): the headset page draws the map on every wall, the floor and the ceiling, taken
+from the headset's own scan of the room, instead of on one wall. Built and tested with
+an emulated headset. Not yet tried on a headset. See
+[quest/README.md](../../quest/README.md#the-whole-room-roadmap-phase-6b-page-and-helper-040).
+The build that worked on the rig on 27 Dec 2026 (page and helper 0.3.1) is kept as
+branch `backup/working-2026-12-27`.
+
 | Phase 0 item | State |
 |---|---|
 | SPARTA brought in with its full history (`main`) | done |

@@ -45,7 +45,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 PLUGIN_MAGIC = b"ESVM"          # packet from the plug-in, see stream/esv_stream.h
 PLUGIN_HEADER_BYTES = 32            # the shortest header there is (plug-in 0.2.0, no scale)
@@ -898,6 +898,12 @@ def selftest():
 
             status, body = get("/")
             check(status.endswith("200 OK") and b"ESpheraVision" in body, "page served over https with this computer's certificate")
+            # Every file the page loads must be in the package: one missing and the page does not start at all.
+            status, body = get("/app.js")
+            wanted = sorted(set(m.decode() for m in re.findall(rb"from\s+'\./([^']+)'", body)))
+            missing = [w for w in wanted if not get("/" + w)[0].endswith("200 OK")]
+            check(status.endswith("200 OK") and len(wanted) >= 4 and not missing,
+                  f"every file the page loads is served ({len(wanted)} files)" + (": missing " + ", ".join(missing) if missing else ""))
             status, body = get("/status.json")
             check(status.endswith("200 OK") and json.loads(body).get("esvHelper") is True, "status address answers")
 
