@@ -11,6 +11,7 @@
  * that byte 0 and byte 255 stand for). Plug-in 0.2.0 sent 32 bytes and no scale.
  *
  * Background limit (roadmap Phase 2a): mapLevels, smoothLevels, Background, gateLevels below.
+ * Noise on / off test (roadmap section 16): OnOffTest, maskCells, medianRatio at the end.
  *
  * Map layout (the same as the plug-in's display map):
  *   cell (row, col) is at index row * width + col
@@ -288,13 +289,24 @@ export function encodeLevels(levels) {
  * `keep` is { log, levels } from the previous call, or null to start afresh. It is updated in
  * place and returned. keep.levels is what to use.
  * alpha = 1 takes the new map as it is. alpha = 1 - exp(-dt / tau) gives a time constant tau.
+ *
+ * power = true averages the level itself (the power), not its logarithm. That is the right
+ * average for comparing with the averages of the noise on / off test (OnOffTest), which are
+ * averages of power: an average of decibels reads a little low on a level that wanders (0.1 dB
+ * for a 1 dB wander), and the test looks for differences of that size. Used for the long
+ * averages, where a ghost is not the worry.
  */
-export function smoothLevels(keep, levels, alpha = 1) {
+export function smoothLevels(keep, levels, alpha = 1, power = false) {
   const n = levels.length, TINY = 1e-30;
   if (!keep || keep.log.length !== n) { keep = { log: new Float32Array(n), levels: new Float32Array(n) }; alpha = 1; }
   const lg = keep.log, out = keep.levels;
   if (alpha >= 1) {
     for (let i = 0; i < n; i++) { const v = levels[i]; out[i] = v; lg[i] = Math.log(v > TINY ? v : TINY); }
+  } else if (power) {
+    for (let i = 0; i < n; i++) {
+      const v = out[i] + alpha * (levels[i] - out[i]);
+      out[i] = v; lg[i] = Math.log(v > TINY ? v : TINY);
+    }
   } else {
     for (let i = 0; i < n; i++) {
       const v = levels[i];
@@ -356,34 +368,49 @@ export class Background {
  * been added to the room since the background was taken, so a steady background source (a fan,
  * say) drops out and a new, quieter source elsewhere still shows.
  *
+ *   bg       : anything with `mean` and `limit`, one number per cell: a Background, or the
+ *              reference of the noise on / off test (OnOffTest.reference)
  *   out      : Uint8Array, one byte per cell. 0 = at or under the limit, not drawn.
  *              Otherwise 1..255 = the excess, as a fraction of the largest excess in this map.
  *   minCells : fewer cells than this above the limit counts as nothing (a real source lifts
  *              hundreds of cells; a few stray ones are noise)
+ *   mask     : optional, one byte per cell. Only cells where it is not 0 are drawn, and the
+ *              scale is the largest excess among those ("one wall": the directions that land on
+ *              the wall). What is above the limit elsewhere is counted on its own, in `outside`.
+ *   widen    : the margin between the average and the limit is multiplied by this (1 = as it is).
+ *              For the first moments of a long average, while it is still filling.
  *
- * Returns { open, above, peak, over }: open = something is above the background; above = number
- * of cells over the limit; peak = index of the cell with the largest excess; over = level at
- * that cell divided by the average background there (10*log10 of it is decibels above the
- * background, for PWD and MVDR).
+ * Returns { open, above, peak, over, excess, outside }: open = something is above the background;
+ * above = number of cells over the limit; peak = index of the cell with the largest excess;
+ * over = level at that cell divided by the average background there (10*log10 of it is decibels
+ * above the background, for PWD and MVDR); excess = that largest excess itself.
+ * outside is null without a mask. With one: { above, peak, over, excess } for the cells the mask
+ * leaves out (peak -1 if none is over the limit).
  */
-export function gateLevels(levels, bg, out, { minCells = 20 } = {}) {
+export function gateLevels(levels, bg, out, { minCells = 20, mask = null, widen = 1 } = {}) {
   const n = levels.length, mean = bg.mean, limit = bg.limit;
   let peak = -1, peakX = 0, above = 0;
+  let oPeak = -1, oPeakX = 0, oAbove = 0;
+  const wide = widen !== 1;
   for (let i = 0; i < n; i++) {
     const L = levels[i];
-    if (L > limit[i]) {
-      above++;
+    if (L > (wide ? mean[i] + (limit[i] - mean[i]) * widen : limit[i])) {
       const x = L - mean[i];
+      if (mask && !mask[i]) { oAbove++; if (x > oPeakX) { oPeakX = x; oPeak = i; } continue; }
+      above++;
       if (x > peakX) { peakX = x; peak = i; }
     }
   }
-  if (peak < 0 || above < minCells) { out.fill(0); return { open: false, above, peak: -1, over: 0 }; }
+  const outside = mask ? { above: oAbove, peak: oAbove >= minCells ? oPeak : -1, excess: oAbove >= minCells ? oPeakX : 0,
+    over: oAbove >= minCells && oPeak >= 0 && mean[oPeak] > 0 ? levels[oPeak] / mean[oPeak] : 0 } : null;
+  if (peak < 0 || above < minCells) { out.fill(0); return { open: false, above, peak: -1, over: 0, excess: 0, outside }; }
   const k = 255 / peakX;
   for (let i = 0; i < n; i++) {
     const L = levels[i];
-    out[i] = L > limit[i] ? Math.max(1, Math.min(255, Math.round((L - mean[i]) * k))) : 0;
+    out[i] = (!mask || mask[i]) && L > (wide ? mean[i] + (limit[i] - mean[i]) * widen : limit[i])
+      ? Math.max(1, Math.min(255, Math.round((L - mean[i]) * k))) : 0;
   }
-  return { open: true, above, peak, over: mean[peak] > 0 ? levels[peak] / mean[peak] : Infinity };
+  return { open: true, above, peak, over: mean[peak] > 0 ? levels[peak] / mean[peak] : Infinity, excess: peakX, outside };
 }
 
 /**
@@ -412,4 +439,240 @@ export function demoLevels(width, height, azDeg, elDeg, { sourceDb = 20, backgro
     }
   }
   return L;
+}
+
+/* --------------------------------------- noise on / off test (roadmap section 16) */
+
+/**
+ * The plug-in's own 0..1 picture, kept to the cells of a mask ("one wall", with no limit set).
+ * The cells the mask leaves out become 0, and the rest are stretched so that the largest of them
+ * is 255: the colours then run over what is on the wall, whatever is louder elsewhere.
+ * Returns { max, maxAll, peakAll }: the largest byte inside the mask, the largest anywhere, and
+ * the index of that one.
+ */
+export function maskCells(cells, mask, out) {
+  let max = 0, maxAll = 0, peakAll = -1;
+  for (let i = 0; i < cells.length; i++) {
+    const v = cells[i];
+    if (v > maxAll) { maxAll = v; peakAll = i; }
+    if (mask[i] && v > max) max = v;
+  }
+  const k = max > 0 ? 255 / max : 0;
+  for (let i = 0; i < cells.length; i++) out[i] = mask[i] ? Math.round(cells[i] * k) : 0;
+  return { max, maxAll, peakAll };
+}
+
+/**
+ * The middle value of levels[i] / mean[i] over the cells where `skip` is 0 (or over every cell),
+ * looking at every `step`-th cell. Used to see whether the background as a whole has moved since
+ * a test: the directions in which the test found nothing should still read what they read then.
+ * Returns null if fewer than `least` cells were looked at.
+ */
+export function medianRatio(levels, mean, { skip = null, step = 7, least = 200 } = {}) {
+  const r = [];
+  for (let i = 0; i < levels.length; i += step) {
+    if (skip && skip[i]) continue;
+    if (mean[i] > 0) r.push(levels[i] / mean[i]);
+  }
+  return r.length >= least ? median(r) : null;
+}
+
+const dB = (ratio) => 10 * Math.log10(ratio);
+
+/**
+ * The noise on / off test: how far does the test noise stand above the background, direction by
+ * direction? Three listens: noise ON, noise OFF, noise ON again.
+ *
+ * Why three. The background limit of Phase 2a (Background, above) hides anything less than 3 dB
+ * above the loudest background it heard. Through a good door the noise arrives at about the
+ * level of the background or under it, so nothing shows (Castro's door test, 27 Dec 2026).
+ * Averaged over 10 seconds, though, a level is known to a small fraction of a decibel, and the
+ * difference between "noise on" and "noise off" can be seen well below the background:
+ * 1 dB of difference is a sound 6 dB under the background, 0.5 dB is 9 dB under.
+ * ON, OFF, ON rather than ON, OFF: a background that drifts steadily through the test cancels
+ * out of (ON + ON again) / 2 - OFF, the two ON listens show how well the measurement repeats,
+ * and the test ends with the noise on, which is how the live map wants it.
+ *
+ *   new OnOffTest(cellCount, { seconds, blocks })
+ *        seconds : length of each listen. blocks : each listen is cut into this many pieces.
+ *   add(phase, levels, frac)
+ *        phase 0 = ON, 1 = OFF, 2 = ON again. levels = one map's levels (mapLevels: powers).
+ *        frac = how far through that listen this map came, 0..1.
+ *   finish({ k, mask, minMaps, minCells })
+ *
+ * What finish() works out, for every direction:
+ *   on, off   : average level with the noise on (both listens) and off. Averages of power.
+ *   D         : on - off. For PWD: the power the noise adds in that direction.
+ *   scatter   : how much the average of one piece of a listen differs from its neighbours,
+ *               all three listens pooled. This is how steady the room was, measured, not assumed.
+ *   repeat    : ON minus ON again.
+ *   A direction counts as found if D is more than k times its own uncertainty, where the
+ *   uncertainty comes from the scatter and from the repeat. No direction is taken to be steadier
+ *   than the typical one (the middle value over all of them).
+ *
+ * Returns { ok: false, reason, phase } if a listen heard too few maps. Otherwise:
+ *   found     : at least minCells directions inside the mask are found
+ *   peak      : index of the found cell with the largest D inside the mask (-1 if none)
+ *   rangeDb   : there, noise on against noise off, in decibels. "The range."
+ *   leakDb    : there, the added sound against the background: 10 log10(D / off). Negative =
+ *               the noise through the wall is under the background.
+ *   repeatDb  : there, ON against ON again, decibels
+ *   limitDb   : the smallest range the test could have seen (middle value inside the mask)
+ *   scatterDb : how much a piece of a listen typically differs from the average, decibels
+ *   above, share : found cells inside the mask, and as a fraction of the mask
+ *   bestDb    : the largest range anywhere inside the mask, found or not
+ *   reversed  : nothing found, and the room was louder in the OFF listen than in the ON listens
+ *   outside   : null without a mask. With one: { found, peak, rangeDb, above } for the rest.
+ *   maps      : maps heard in each listen
+ * and the test then holds what the live map needs: mean (= off), on, sig, reference(), autoTau().
+ */
+export class OnOffTest {
+  constructor(cellCount, { seconds = 10, blocks = 4 } = {}) {
+    this.n = cellCount; this.K = blocks; this.seconds = seconds;
+    this.blockSeconds = seconds / blocks;
+    this.sum = [0, 1, 2].map(() => new Array(blocks).fill(null));
+    this.cnt = [0, 1, 2].map(() => new Array(blocks).fill(0));
+    this.ready = false;
+    this.mean = null; this.on = null; this.sig = null; this.relB = null; this.relR = null;
+    this.offPieces = blocks;
+    this.result = null;
+  }
+  maps(phase) { return this.cnt[phase].reduce((a, b) => a + b, 0); }
+  add(phase, levels, frac) {
+    if (this.ready || levels.length !== this.n || !(phase >= 0 && phase <= 2)) return false;
+    const b = Math.min(this.K - 1, Math.max(0, Math.floor(frac * this.K)));
+    let s = this.sum[phase][b];
+    if (!s) s = this.sum[phase][b] = new Float64Array(this.n);
+    for (let i = 0; i < this.n; i++) s[i] += levels[i];
+    this.cnt[phase][b]++;
+    return true;
+  }
+  finish({ k = 4, mask = null, minMaps = 10, minCells = 20, liveFloor = 0.75 } = {}) {
+    const n = this.n;
+    const maps = [0, 1, 2].map((p) => this.maps(p));
+    for (let p = 0; p < 3; p++) {
+      if (maps[p] < minMaps) return { ok: false, phase: p, reason: `only ${maps[p]} maps arrived while listening with the noise ${p === 1 ? 'off' : 'on'}` };
+    }
+    // the average of each listen, and how its pieces scatter round their own average
+    const m = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
+    const ss = new Float64Array(n);
+    const pieces = [0, 0, 0];
+    let dof = 0;
+    const piece = new Float64Array(n);
+    for (let p = 0; p < 3; p++) {
+      const used = [];
+      for (let b = 0; b < this.K; b++) if (this.cnt[p][b] > 0) used.push(b);
+      pieces[p] = used.length;
+      dof += used.length - 1;
+      piece.fill(0);
+      for (const b of used) {
+        const s = this.sum[p][b], c = this.cnt[p][b];
+        for (let i = 0; i < n; i++) { m[p][i] += s[i]; piece[i] += s[i] / c; }
+      }
+      for (let i = 0; i < n; i++) { m[p][i] /= maps[p]; piece[i] /= used.length; }
+      for (const b of used) {
+        const s = this.sum[p][b], c = this.cnt[p][b];
+        for (let i = 0; i < n; i++) { const d = s[i] / c - piece[i]; ss[i] += d * d; }
+      }
+    }
+    const mean = new Float32Array(n), on = new Float32Array(n);
+    const relD = new Float32Array(n), relB = new Float32Array(n), relR = new Float32Array(n);
+    const vOn = (1 / pieces[0] + 1 / pieces[2]) / 4, vOff = 1 / pieces[1];
+    const TINY = 1e-30;
+    for (let i = 0; i < n; i++) {
+      const off = Math.max(m[1][i], TINY);
+      const s2 = dof > 0 ? ss[i] / dof : 0;                 // scatter of one piece
+      const half = (m[0][i] - m[2][i]) / 2;                 // half of ON minus ON again
+      mean[i] = off; on[i] = (m[0][i] + m[2][i]) / 2;
+      relB[i] = Math.sqrt(s2) / off;
+      relR[i] = Math.abs(half) / off;
+      relD[i] = Math.sqrt(s2 * (vOn + vOff) + half * half) / off;
+    }
+    // No direction is taken to be steadier than the typical one.
+    const inMask = (i) => !mask || mask[i];
+    // typical(a, q): the value that a share q of the directions are under (0.5 = the middle one)
+    const typical = (a, q = 0.5) => { const v = []; for (let i = 0; i < n; i += 3) v.push(a[i]); v.sort((x, y) => x - y); return v[Math.min(v.length - 1, Math.floor(q * v.length))] || 0; };
+    // For the test's own verdict: no direction steadier than the middle one. For the live map,
+    // which goes on looking for as long as it runs and so has many more chances to be wrong:
+    // no direction steadier than three quarters of them (liveFloor).
+    const midD = Math.max(typical(relD), 1e-4), midB = Math.max(typical(relB, liveFloor), 1e-4);
+    const scatterMid = Math.max(typical(relB), 1e-4);
+    const sig = new Uint8Array(n);
+    let above = 0, peak = -1, peakD = 0, cells = 0, best = 0, below = 0;
+    let oAbove = 0, oPeak = -1, oPeakD = 0;
+    const inside = [];
+    for (let i = 0; i < n; i++) {
+      if (relD[i] < midD) relD[i] = midD;
+      if (relB[i] < midB) relB[i] = midB;
+      const D = on[i] - mean[i];
+      const yes = D > k * relD[i] * mean[i];
+      if (yes) sig[i] = 1;
+      if (inMask(i)) {
+        cells++;
+        if (i % 3 === 0) inside.push(relD[i]);
+        if (on[i] / mean[i] > best) best = on[i] / mean[i];
+        if (yes) { above++; if (D > peakD) { peakD = D; peak = i; } }
+        else if (-D > k * relD[i] * mean[i]) below++;
+      } else if (yes) { oAbove++; if (D > oPeakD) { oPeakD = D; oPeak = i; } }
+    }
+    const found = above >= minCells;
+    if (!found) peak = -1;
+    this.mean = mean; this.on = on; this.sig = sig; this.relB = relB; this.relR = relR;
+    this.offPieces = pieces[1];
+    this.sum = null; this.ready = true;
+    const r = {
+      ok: true, found, peak, maps, pieces, dof, above, share: cells ? above / cells : 0,
+      // louder with the noise "off" than "on", and nothing found: the two were probably the other way round
+      reversed: !found && below >= minCells,
+      rangeDb: found ? dB(on[peak] / mean[peak]) : null,
+      leakDb: found ? dB((on[peak] - mean[peak]) / mean[peak]) : null,
+      repeatDb: found ? dB(Math.max(m[0][peak], TINY) / Math.max(m[2][peak], TINY)) : null,
+      limitDb: dB(1 + k * (median(inside) || midD)),
+      scatterDb: dB(1 + scatterMid),
+      bestDb: best > 0 ? dB(best) : null,
+      outside: mask ? { found: oAbove >= minCells, above: oAbove, peak: oAbove >= minCells ? oPeak : -1,
+        rangeDb: oAbove >= minCells ? dB(on[oPeak] / mean[oPeak]) : null } : null,
+    };
+    this.result = r;
+    return r;
+  }
+  /**
+   * How far the live map can be expected to stray from the noise-off level in a direction where
+   * nothing has changed, when it is averaged with time constant tau. Three things add up:
+   *   - the live average itself: the scatter of one piece of a listen, scaled to the averaging
+   *     time (a running average of time constant tau weighs about 2 tau seconds);
+   *   - the noise-off level it is compared with, which is itself only a 10 second average. This
+   *     part does not shrink with a longer live average, and it does not change from map to map:
+   *     left out (as it was at first, 27 Dec 2026), it showed as a faint spot that stayed put in
+   *     a room with nothing in it;
+   *   - what the two ON listens disagreed by.
+   * As a fraction of the background.
+   */
+  liveNoise(i, tau) {
+    const t = Math.max(tau, 0.05), b2 = this.relB[i] * this.relB[i];
+    return Math.sqrt(b2 * (this.blockSeconds / (2 * t) + 1 / this.offPieces) + this.relR[i] * this.relR[i]);
+  }
+  /**
+   * What gateLevels needs for the live map: { mean, limit, n }.
+   * mean = the level with the noise off. limit = that, plus k times the unsteadiness of a live
+   * map averaged over tau.
+   */
+  reference(tau, k = 4) {
+    const limit = new Float32Array(this.n);
+    for (let i = 0; i < this.n; i++) limit[i] = this.mean[i] * (1 + k * this.liveNoise(i, tau));
+    return { mean: this.mean, limit, n: this.n, tau, k };
+  }
+  /**
+   * The shortest averaging time, from `steps`, at which the found spot stands clear of the limit
+   * in the live map: its excess at least twice the limit's margin there (so most of the spot
+   * shows, not only its very top). The longest of the steps if nothing was found, or if even
+   * that is not enough.
+   */
+  autoTau({ k = 4, steps = [0.25, 0.5, 1, 2, 4, 8] } = {}) {
+    const r = this.result, last = steps[steps.length - 1];
+    if (!r || !r.found) return last;
+    const i = r.peak, e = (this.on[i] - this.mean[i]) / this.mean[i];
+    for (const tau of steps) if (e >= 2 * k * this.liveNoise(i, tau)) return tau;
+    return last;
+  }
 }

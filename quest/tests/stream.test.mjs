@@ -8,6 +8,7 @@ import {
   parseMessage, parsePluginPacket, buildMessage, cellDirection, directionToMap, sampleMap,
   findPeak, angleBetween, demoCells, ClockSync, median,
   mapLevels, encodeLevels, smoothLevels, Background, gateLevels, demoLevels, LEVEL_MODES, LOG_MODES,
+  OnOffTest, maskCells, medianRatio,
 } from '../stream.js';
 import { register, stablePoint, landsOnWall, direction, hitWall, wallCoords } from '../geometry.js';
 
@@ -373,4 +374,267 @@ test('listening needs enough maps, and smoothing follows a change at the asked r
   assert.ok(ghost(20) <= 0.45, `20 dB sound gone from the picture within 0.45 s of stopping: ${ghost(20).toFixed(2)} s`);
   assert.ok(ghost(40) <= 0.75, `40 dB sound gone within 0.75 s: ${ghost(40).toFixed(2)} s`);
   assert.ok(LEVEL_MODES.has(1) && LEVEL_MODES.has(2) && !LEVEL_MODES.has(4) && LOG_MODES.has(5) && LOG_MODES.has(7));
+});
+
+/* --------------------------------- noise on / off test (roadmap section 16, page 0.5) */
+
+// One noise test on made-up sound: `maps` maps for each listen (70 = 10 seconds at 7 a second).
+//   db     : how far the source is above the background in its own direction. null = no source at all
+//   drift  : the background rises by this many decibels, steadily, from the start of the test to its end
+//   step   : the background jumps by this many decibels after the first listen, and stays
+//   swap   : the noise is on for the OFF listen and off for the two ON listens
+// Returns { t, res, frame }: the test, its result, and frame(db) for more maps of the same room.
+const noiseTest = (seed, { db = 1, maps = 70, az = 20, el = 10, drift = 0, step = 0, fan = null, mask = null, swap = false, k = 4 } = {}) => {
+  const next = wanderer(seed);
+  const t = new OnOffTest(W * H, { seconds: maps / 7, blocks: 4 });
+  const still = demoLevels(W, H, az, el, { sourceDb: null, wander: [0, 0, 0], fan });
+  let n = 0;
+  const frame = (srcDb, phase = 2) => {
+    const g = Math.pow(10, (drift * n / (3 * maps) + (phase >= 1 ? step : 0)) / 10);
+    const L = demoLevels(W, H, az, el, { sourceDb: srcDb, wander: next(), fan });
+    if (g !== 1) for (let i = 0; i < L.length; i++) L[i] += (g - 1) * still[i];      // the background moves, the source does not
+    n++;
+    return throughTheWire(L);
+  };
+  for (let p = 0; p < 3; p++) for (let m = 0; m < maps; m++) t.add(p, frame((p === 1) !== swap ? null : db, p), m / maps);
+  return { t, res: t.finish({ k, mask }), frame };
+};
+const cellDir = (i) => ({ az: -180 + (i % W) * 1.8, el: -90 + Math.floor(i / W) * 1.8 });
+// a mask the shape of a wall in front of the mic: within 55 deg to either side and 40 deg up or down
+const wallMask = () => { const m = new Uint8Array(W * H); for (let i = 0; i < m.length; i++) { const d = cellDir(i); if (Math.abs(d.az) <= 55 && Math.abs(d.el) <= 40) m[i] = 1; } return m; };
+
+test('noise test: a source at the level of the background, and well under it, is found in the right place', () => {
+  // range = noise on against noise off. 3 dB = as loud as the background, 1 dB = 6 dB under it.
+  for (const [db, under, tol] of [[20, null, 0.3], [3, 0, 0.3], [1, -5.9, 0.25]]) {
+    const { res } = noiseTest(11 + Math.round(db * 10), { db });
+    assert.equal(res.ok, true); assert.equal(res.found, true, `a source giving a ${db} dB range is found`);
+    close(res.rangeDb, db, tol, `the range reads ${db} dB`);
+    if (under !== null) close(res.leakDb, under, 1.0, 'and the noise is placed that far above or under the background');
+    const d = cellDir(res.peak);
+    assert.ok(angleBetween(d.az, d.el, 20, 10) < 3, `found within 3 deg of the source: (${d.az.toFixed(1)}, ${d.el.toFixed(1)})`);
+    assert.ok(Math.abs(res.repeatDb) < 0.3, `ON and ON again agree: ${res.repeatDb.toFixed(2)} dB`);
+    assert.deepEqual(res.maps, [70, 70, 70]);
+  }
+  // The background limit of Phase 2a cannot show these: it needs 3 dB over the loudest background.
+  const bg = listen(70, wanderer(5));
+  assert.equal(gateLevels(throughTheWire(demoLevels(W, H, 20, 10, { sourceDb: 1, wander: [0, 0, 0] })), bg, new Uint8Array(W * H)).open, false,
+    'the same 1 dB source stays hidden behind the background-only limit');
+});
+
+test('noise test: with no difference between on and off, nothing is found, and the test says how little it could have seen', () => {
+  let found = 0, worst = 0;
+  for (let s = 1; s <= 40; s++) {
+    const { res } = noiseTest(300 + s, { db: null });
+    if (res.found) found++;
+    worst = Math.max(worst, res.limitDb);
+    assert.equal(res.peak, -1); assert.equal(res.rangeDb, null);
+  }
+  assert.equal(found, 0, 'nothing found in 40 tests of a room with no source');
+  assert.ok(worst < 0.7, `each could have seen a range of ${worst.toFixed(2)} dB or less`);
+  // a difference smaller than that is not claimed
+  let small = 0;
+  for (let s = 1; s <= 20; s++) if (noiseTest(700 + s, { db: 0.15 }).res.found) small++;
+  assert.ok(small <= 1, `a 0.15 dB range is under what the test can see: found in ${small} of 20`);
+});
+
+test('noise test: a background that moves during the test is not taken for the noise', () => {
+  let found = 0;
+  for (let s = 1; s <= 20; s++) {
+    for (const o of [{ drift: 1 }, { drift: 3 }, { step: 1 }, { step: -1 }]) {
+      const { res } = noiseTest(900 + 7 * s, { db: null, ...o });
+      if (res.found) found++;
+    }
+  }
+  assert.equal(found, 0, 'steady rise of 1 and 3 dB, a jump up and a jump down of 1 dB after the first listen: nothing found in 80 tests');
+  // and the test says it saw less well: the two ON listens disagreed
+  const calm = noiseTest(41, { db: null }).res, moved = noiseTest(41, { db: null, drift: 1 }).res;
+  assert.ok(moved.limitDb > 2 * calm.limitDb, `limit ${calm.limitDb.toFixed(2)} dB in a steady room, ${moved.limitDb.toFixed(2)} dB when the background rose 1 dB`);
+  // a source that stands clear of the movement is still found, with about the right range
+  const r = noiseTest(43, { db: 3, drift: 1 }).res;
+  assert.equal(r.found, true); close(r.rangeDb, 3, 0.5, 'a 3 dB range read through a 1 dB rise of the background');
+});
+
+test('noise test: a steady source in the background drops out', () => {
+  const fan = { az: 120, el: 0, db: 15 };
+  const { res } = noiseTest(51, { db: 1, fan });
+  assert.equal(res.found, true);
+  const d = cellDir(res.peak);
+  assert.ok(angleBetween(d.az, d.el, 20, 10) < 6, `found at the test source, not at the fan: (${d.az.toFixed(1)}, ${d.el.toFixed(1)})`);
+  const none = noiseTest(52, { db: null, fan }).res;
+  assert.equal(none.found, false, 'the fan alone, on in all three listens, is not found');
+});
+
+test('noise test: on and off the wrong way round is noticed', () => {
+  const r = noiseTest(61, { db: 6, swap: true }).res;
+  assert.equal(r.found, false); assert.equal(r.reversed, true);
+  assert.equal(noiseTest(62, { db: null }).res.reversed, false);
+  assert.equal(noiseTest(63, { db: 6 }).res.reversed, false);
+});
+
+test('noise test: too few maps in a listen is refused with a reason', () => {
+  const t = new OnOffTest(8, { seconds: 10, blocks: 4 });
+  for (let m = 0; m < 12; m++) { t.add(0, new Float32Array(8).fill(1), m / 12); t.add(2, new Float32Array(8).fill(1), m / 12); }
+  for (let m = 0; m < 4; m++) t.add(1, new Float32Array(8).fill(1), m / 4);
+  const r = t.finish({ minMaps: 10 });
+  assert.equal(r.ok, false); assert.equal(r.phase, 1); assert.match(r.reason, /only 4 maps arrived while listening with the noise off/);
+  assert.equal(t.add(5, new Float32Array(8), 0), false, 'there are three listens only');
+  assert.equal(t.add(0, new Float32Array(9), 0), false, 'and a map of another size is not taken');
+});
+
+test('one wall: the noise test looks on the wall, and reports what it finds off it', () => {
+  const mask = wallMask();
+  const on = noiseTest(71, { db: 2, az: 20, el: 10, mask }).res;
+  assert.equal(on.found, true, 'a source on the wall is found');
+  assert.ok(mask[on.peak] === 1 && angleBetween(cellDir(on.peak).az, cellDir(on.peak).el, 20, 10) < 3);
+  const off = noiseTest(72, { db: 6, az: 150, el: 0, mask }).res;
+  assert.equal(off.found, false, 'a source behind the mic is not found on the wall');
+  assert.equal(off.outside.found, true, 'but it is reported as found off the wall');
+  assert.ok(angleBetween(cellDir(off.outside.peak).az, cellDir(off.outside.peak).el, 150, 0) < 3);
+  close(off.outside.rangeDb, 6, 0.4, 'with its range');
+  assert.equal(noiseTest(73, { db: 2 }).res.outside, null, 'with no mask there is no "off the wall"');
+});
+
+test('after a noise test the live map picks its averaging time from the range, and stays steady', () => {
+  const alphaFor = (tau) => 1 - Math.exp(-0.14 / tau);                      // 7 maps a second
+  const expectTau = { 20: [0.25], 3: [0.25, 0.5], 1: [1, 2, 4], 0.5: [4, 8] };
+  for (const db of [20, 3, 1, 0.5]) {
+    const { t, res, frame } = noiseTest(4242, { db });
+    assert.equal(res.found, true, `${db} dB range found`);
+    const tau = t.autoTau({ k: 4 });
+    assert.ok(expectTau[db].includes(tau), `a ${db} dB range gives an averaging time of ${expectTau[db].join(' or ')} s: got ${tau}`);
+    const ref = t.reference(tau, 4);
+    assert.equal(ref.mean, t.mean); assert.equal(ref.limit.length, W * H);
+    const out = new Uint8Array(W * H);
+    let keep = smoothLevels(null, t.on, 1);              // the live average starts as the test's own "noise on" average
+    let open = 0, far = 0, lo = Infinity, hi = -Infinity;
+    for (let m = 0; m < 200; m++) {                      // half a minute with the noise on
+      keep = smoothLevels(keep, frame(db), alphaFor(tau), tau > 0.5);
+      const g = gateLevels(keep.levels, ref, out);
+      if (!g.open) continue;
+      open++;
+      const pk = findPeak(asMap(out));
+      if (angleBetween(pk.az, pk.el, 20, 10) > 4) far++;
+      lo = Math.min(lo, dB(g.over)); hi = Math.max(hi, dB(g.over));
+    }
+    assert.equal(open, 200, `the ${db} dB source shows on every map`);
+    assert.equal(far, 0, 'always within 4 deg of where it is');
+    assert.ok(lo > 0.6 * db && hi < 1.4 * db + 0.1, `and reads about its range above the background: ${lo.toFixed(2)} to ${hi.toFixed(2)} dB`);
+    // noise off: the picture clears, and stays clear. As the average falls through the limit the
+    // picture can come and go for a moment, so "afterwards" starts a little later.
+    let cleared = -1, later = 0;
+    for (let m = 0; m < 400; m++) {
+      keep = smoothLevels(keep, frame(null), alphaFor(tau), tau > 0.5);
+      const g = gateLevels(keep.levels, ref, out);
+      if (!g.open && cleared < 0) cleared = m * 0.14;
+      if (g.open && cleared >= 0 && m * 0.14 > cleared + 1 + 3 * tau) later++;
+    }
+    assert.ok(cleared >= 0 && cleared <= 1.5 + 2.5 * tau, `noise off: clear after ${cleared.toFixed(1)} s (averaging ${tau} s)`);
+    assert.equal(later, 0, 'and nothing shows afterwards');
+    // the directions where the test found nothing still read what they read in the test
+    close(dB(medianRatio(keep.levels, ref.mean, { skip: t.sig })), 0, 0.15, 'background unchanged since the test');
+  }
+  // nothing found: the longest averaging time, the best chance of seeing something live
+  const none = noiseTest(4243, { db: null });
+  assert.equal(none.t.autoTau({ k: 4 }), 8);
+  // a longer average has a lower limit
+  const lim = (tau) => { const r = none.t.reference(tau, 4); let s = 0; for (let i = 0; i < r.limit.length; i += 50) s += r.limit[i] / r.mean[i]; return s / (r.limit.length / 50); };
+  assert.ok(lim(8) < lim(2) && lim(2) < lim(0.25), `limit over the background: ${dB(lim(0.25)).toFixed(2)} dB at 0.25 s, ${dB(lim(2)).toFixed(2)} at 2 s, ${dB(lim(8)).toFixed(2)} at 8 s`);
+  // and the page can tell when the background as a whole has moved since the test
+  const up = new Float32Array(W * H); for (let i = 0; i < up.length; i++) up[i] = none.t.mean[i] * Math.pow(10, 0.05);
+  close(dB(medianRatio(up, none.t.mean, { skip: none.t.sig })), 0.5, 0.01, 'a background 0.5 dB up reads +0.5 dB');
+  assert.equal(medianRatio(up, none.t.mean, { skip: new Uint8Array(W * H).fill(1) }), null, 'no directions to judge by: no figure');
+});
+
+test('one wall: only the wall is drawn, the colours run over what is on it, and what is off it is counted apart', () => {
+  const mask = wallMask();
+  const bg = listen(70, wanderer(81));
+  const out = new Uint8Array(W * H);
+  // a weak source on the wall and a strong one behind the mic
+  const both = demoLevels(W, H, 20, 10, { sourceDb: 8, wander: [0, 0, 0] });
+  const behind = demoLevels(W, H, 160, 0, { sourceDb: 25, wander: [0, 0, 0] });
+  for (let i = 0; i < both.length; i++) both[i] += behind[i] - 1e-4;
+  const plain = gateLevels(both, bg, out);
+  let pk = findPeak(asMap(out));
+  assert.ok(plain.open && angleBetween(pk.az, pk.el, 160, 0) < 1 && plain.outside === null, 'without a mask the hotspot is the strong source behind');
+  const g = gateLevels(both, bg, out, { mask });
+  pk = findPeak(asMap(out));
+  assert.ok(g.open && angleBetween(pk.az, pk.el, 20, 10) < 1.5, `with the wall mask the hotspot is the source on the wall: (${pk.az.toFixed(1)}, ${pk.el.toFixed(1)})`);
+  assert.equal(Math.max(...out), 255, 'and the colours run up to full on the wall');
+  let drawnOff = 0; for (let i = 0; i < out.length; i++) if (!mask[i] && out[i]) drawnOff++;
+  assert.equal(drawnOff, 0, 'nothing is drawn off the wall');
+  assert.ok(g.outside.peak >= 0 && angleBetween(cellDir(g.outside.peak).az, cellDir(g.outside.peak).el, 160, 0) < 2, 'the strong source is reported as off the wall');
+  assert.ok(g.outside.excess > 2 * g.excess, 'and as the stronger of the two');
+  close(dB(g.outside.over), 25, 1.0, 'with its level');
+  // only the source behind: nothing on the wall, but it is still reported
+  const only = gateLevels(behind, bg, out, { mask });
+  assert.equal(only.open, false); assert.equal(Math.max(...out), 0); assert.ok(only.outside.peak >= 0);
+  // widen: the margin above the average is multiplied, for a long average that is still filling
+  const weak = demoLevels(W, H, 20, 10, { sourceDb: 6, wander: [0, 0, 0] });
+  assert.equal(gateLevels(weak, bg, out, { widen: 1 }).open, true);
+  assert.equal(gateLevels(weak, bg, out, { widen: 3 }).open, false, 'with three times the margin a 6 dB source no longer clears the limit');
+});
+
+test('one wall with no limit: the picture is kept to the wall and stretched to its own loudest spot', () => {
+  const mask = wallMask();
+  const cells = demoCells(W, H, 160, 0);                       // loudest behind the mic: 255 there
+  const wallSpot = demoCells(W, H, 20, 10);
+  for (let i = 0; i < cells.length; i++) cells[i] = Math.max(cells[i], Math.round(wallSpot[i] * 0.4));     // 102 on the wall
+  const out = new Uint8Array(W * H);
+  const r = maskCells(cells, mask, out);
+  assert.equal(r.maxAll, 255); assert.equal(r.max, 102); assert.equal(mask[r.peakAll], 0, 'the loudest cell anywhere is off the wall');
+  assert.equal(Math.max(...out), 255);
+  const pk = findPeak(asMap(out));
+  assert.ok(angleBetween(pk.az, pk.el, 20, 10) < 1, 'the hotspot is the spot on the wall');
+  let off = 0; for (let i = 0; i < out.length; i++) if (!mask[i] && out[i]) off++;
+  assert.equal(off, 0);
+  // an empty wall stays empty
+  assert.equal(maskCells(demoCells(W, H, 180, 0, 200), mask, out).max, 0); assert.equal(Math.max(...out), 0);
+});
+
+test('an average of power reads true on a level that wanders, an average of decibels reads low', () => {
+  const r = rng(91);
+  let pw = null, lg = null, sum = 0;
+  const N = 4000;
+  for (let k = 0; k < N; k++) {
+    const v = Math.pow(10, (2 * r() - 1) * 3 / 10);            // wanders 3 dB either way
+    sum += v;
+    const alpha = Math.max(1 / (k + 1), 0);                    // a plain average of everything so far
+    pw = smoothLevels(pw, Float32Array.of(v), k ? alpha : 1, true);
+    lg = smoothLevels(lg, Float32Array.of(v), k ? alpha : 1, false);
+  }
+  close(dB(pw.levels[0] / (sum / N)), 0, 0.01, 'the power average is the average');
+  assert.ok(dB(lg.levels[0] / (sum / N)) < -0.25, `the decibel average reads low: ${dB(lg.levels[0] / (sum / N)).toFixed(2)} dB`);
+  close(Math.exp(pw.log[0]), pw.levels[0], 1e-4 * pw.levels[0], 'and the two halves of the kept state agree');
+});
+
+test('after a noise test that found nothing, a room with nothing in it stays empty in the live map', () => {
+  // The case that matters for "no leak". The live map compares a running average with the
+  // noise-off level, which is itself only a 10 second average: its own uncertainty has to be in
+  // the limit, or a faint spot appears and stays put (found 27 Dec 2026, in the page tests, before the first build went out).
+  const mask = wallMask();
+  let drawn = 0, off = 0, maps = 0;
+  for (let s = 1; s <= 12; s++) {
+    for (const m of [null, mask]) {
+      const { t, res, frame } = noiseTest(8000 + 31 * s, { db: null, mask: m });
+      assert.equal(res.found, false);
+      const tau = t.autoTau({ k: 4 }), ref = t.reference(tau, 4), out = new Uint8Array(W * H);
+      const alpha = 1 - Math.exp(-0.14 / tau);
+      let keep = smoothLevels(null, t.on, 1);
+      for (let k = 0; k < 200; k++) {
+        keep = smoothLevels(keep, frame(null), alpha, tau > 0.5);
+        const g = gateLevels(keep.levels, ref, out, { mask: m });
+        maps++;
+        if (g.open) drawn++;
+        if (g.outside && g.outside.peak >= 0) off++;
+      }
+    }
+  }
+  assert.ok(drawn <= 0.002 * maps, `something drawn on ${drawn} of ${maps} maps (24 tests, 360 room and one wall)`);
+  assert.ok(off <= 0.002 * maps, `"off the wall" raised on ${off} of ${maps} maps`);
+  // the limit allows for the noise-off level's own uncertainty: however long the live average, it does not go under that
+  const { t } = noiseTest(8001, { db: null });
+  const i = 50 * W + 100;
+  const floor = t.relB[i] / Math.sqrt(t.offPieces);
+  assert.ok(t.liveNoise(i, 1000) >= floor && t.liveNoise(i, 8) > t.liveNoise(i, 1000) && t.liveNoise(i, 0.25) > 2 * t.liveNoise(i, 8),
+    'a longer average is steadier, down to the uncertainty of the noise-off level and no further');
 });

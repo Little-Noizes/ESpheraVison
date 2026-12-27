@@ -313,6 +313,33 @@ export function coverage(origin, toWorld, surfaces, { width = 360, height = 180,
 }
 
 /**
+ * Which cells of the plug-in's map look at one of these surfaces? For "one wall" (page 0.5):
+ * only the directions that land on the wall are drawn and searched for the hotspot.
+ *   map     : anything with width, height, hfov, vfov. Cell (row r, column c) looks along
+ *             az = -hfov/2 + c * hfov / width,  el = -vfov/2 + r * vfov / height  (stream.js)
+ *   toWorld : as for coverage()
+ * Returns { mask, cells, share }: one byte per cell (1 = lands on a surface), how many do, and
+ * the share of the whole sphere they cover (0..1, cells near the poles count for less).
+ */
+export function mapMask(origin, toWorld, surfaces, map) {
+  const { width, height, hfov, vfov } = map;
+  const mask = new Uint8Array(width * height);
+  let cells = 0, hit = 0, all = 0;
+  for (let r = 0; r < height; r++) {
+    const el = -vfov / 2 + r * vfov / height;
+    const wgt = Math.cos(el * Math.PI / 180);
+    for (let c = 0; c < width; c++) {
+      const yes = !!firstHit(origin, toWorld(-hfov / 2 + c * hfov / width, el), surfaces);
+      all += wgt;
+      if (yes) { mask[r * width + c] = 1; cells++; hit += wgt; }
+    }
+  }
+  // the share is of the whole sphere, also when the map does not cover all of it
+  const whole = all > 0 ? (hit / all) * (hfov / 360) * (Math.sin(Math.min(90, vfov / 2) * Math.PI / 180)) : 0;
+  return { mask, cells, share: whole };
+}
+
+/**
  * The two directions that lie in a surface, for something drawn flat on it: x to the viewer's
  * right and y up (on a wall), with n pointing out of the surface at the viewer. On the floor
  * and the ceiling "up" on the drawing is the mic's forward direction.

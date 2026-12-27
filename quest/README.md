@@ -8,10 +8,16 @@ a static web page with no build step, and a small helper program for the live ma
 | 1 | Registration test page: place the ZM-1 in the room from three touched points, draw test spots on the wall, read the error against taped marks | built. **Dry run on a real Quest 3, 26 Dec 2026** (below). The measured run at 1.5 m with a tape measure is still to do |
 | 2 | Live map from the plug-in, through a small helper program on the computer | **built and tested with an emulated headset, 26 Dec 2026. Not yet tried on the rig** |
 | 3 | Castro's judgement in the headset | not started |
-| 6b | Whole room: the map on every wall, the floor and the ceiling, from the headset's scan of the room | **built and tested with an emulated headset, 27 Dec 2026 (page and helper 0.4.0). Not yet tried on a headset.** Section "The whole room" below |
+| 6b | Whole room: the map on every wall, the floor and the ceiling, from the headset's scan of the room | built and tested with an emulated headset, 27 Dec 2026 (page and helper 0.4.0). **Worked on the headset in Castro's studio the same day** (reported in the chat, not measured). Section "The whole room" below |
+| 16 | The first question (one wall or 360 room) and the noise test (on, off, on) | **built and tested with an emulated headset, 27 Dec 2026 (page and helper 0.5.0). Not yet tried on a headset.** Section "One wall, and the noise test" below |
 
-The build that worked on the rig on 27 Dec 2026 (plug-in 0.3.0, page and helper 0.3.1,
-front wall only) is kept unchanged as branch `backup/working-2026-12-27`.
+Kept unchanged on GitHub, to go back to (the plug-in is 0.3.0 in all of them, so only the
+`QuestHelper` folder differs):
+
+- branch `backup/working-2026-12-27`: page and helper 0.3.1, front wall only, the build
+  that first worked on the rig on 27 Dec 2026;
+- branch `phase-6b-whole-room`: page and helper 0.4.0, the whole room, the build that
+  worked in the studio on 27 Dec 2026.
 
 Public page: https://little-noizes.github.io/ESpheraVison/ (served from the `gh-pages`
 branch, which holds a copy of this folder without the tests and the helper). It still
@@ -329,6 +335,179 @@ How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
   and MVDR that is a level. In MUSIC it is not.
 - Levels are relative. Calibration to dB SPL (roadmap D7) is not done.
 
+## One wall, and the noise test (roadmap section 16, page and helper 0.5.0)
+
+Castro, 27 Dec 2026, after two runs with 0.4.0 on the headset:
+
+1. Studio, mic in the middle, loudspeakers at the front left and right and on the floor to
+   either side: "the app works perfect".
+2. Corridor outside the studio, looking for leakage through the studio door: "a bit
+   underwhelming". The door attenuates so well that the sound through it was close to
+   the corridor's background, and the app "does not know where to look".
+
+He asked for a first question (360 room, or one wall only, where only sound from the
+front counts) and for a background step that plays the noise, gets its level, gets the
+background, and gets the level again, so that the range between the two is known.
+
+### Why the door showed nothing
+
+The background limit of 0.3 (above) draws a direction only if it is 3 dB over the loudest
+level that direction reached in the 10 second listen, judged on a quarter-second average.
+Sound as loud as the background raises the level by 3 dB, so anything at or under the
+background is hidden by design.
+
+### The first question
+
+`ask` is the first state of a live session: "What do you want to map?", with the two
+answers side by side on the panel. A pinch (or trigger) with the LEFT hand answers ONE
+WALL, with the RIGHT hand 360 ROOM. The hand is the answer because the page already
+gets a `select` event from each hand, which is the gesture that has worked on the
+headset since 26 Dec. Holding a pinch for 2 seconds during the three points goes back to
+the question. `?view=wall` or `?view=room` answers it in the address.
+
+- **360 room**: as 0.4.0.
+- **One wall**: the room scan is not used and there is no dome. The one surface is the
+  wall taken by touch, `?wallw=5` m wide and `?wallh=3` m high. `room.js mapMask` works
+  out which cells of the plug-in's map look at that wall (2,846 of 20,000 for a mic
+  1.5 m from it). Everything after that is kept to those cells: the hotspot search, the
+  scale of the colours (the largest excess on the wall is full red, whatever is louder
+  elsewhere), and the noise test's verdict. What is above the limit off the wall is
+  counted on its own, and when it is the stronger (twice the excess, or the wall has
+  nothing) the panel says so and gives its direction.
+
+One wall is a mask, not a filter. Sound that reaches the mic from the wall's directions
+by another route is still drawn, and the reflection of the leak off the wall behind the
+mic is still there: it is reported as "off the wall", not removed. Removing it is the
+direct-sound window of roadmap Phase 4.
+
+### The noise test
+
+`stream.js OnOffTest`. Three listens of `?onoff=10` seconds: noise ON, noise OFF, noise
+ON again. Each starts on a pinch, 1 second after it, so the person can take as long as
+they need to switch the noise in between. The maps go in as they come (levels as power,
+no running average), each listen cut into four pieces.
+
+For every direction:
+
+| Quantity | What |
+|---|---|
+| on, off | average level with the noise on (both listens) and off |
+| D = on - off | for PWD, the power the noise adds in that direction |
+| scatter | how much the average of one piece of a listen (2.5 s) differs from its neighbours, all three listens pooled |
+| repeat | ON minus ON again |
+| uncertainty of D | from the scatter (as it averages down over a listen) and half the repeat |
+
+A direction is "found" if D is more than `?k=4` times its own uncertainty, and no
+direction is taken to be steadier than the typical one. At least 20 found cells make a
+result. Everything comes from the measurement itself: nothing about how steady a room is
+has been assumed.
+
+Why ON, OFF, ON and not ON, OFF: a background that drifts steadily through the test
+cancels out of (ON + ON again) / 2 - OFF; the two ON listens show how well the
+measurement repeats; and the test ends with the noise on, which is what the live map
+wants. It is also the order Castro wrote down.
+
+What it reports: the **range** at the strongest found spot (noise on against noise off,
+dB), where that puts the noise against the background (range 3 dB = equal, 1 dB = 6 dB
+under, 0.5 dB = 9 dB under), how well ON and ON again agree there, and the smallest
+range the test could have seen. If nothing is found, that last figure is the result.
+If the room was louder in the OFF listen than in the ON listens, the panel asks whether
+the noise was on and off the right way round.
+
+### The live map after a noise test
+
+Still live. The reference is the noise-off level, direction by direction. A direction
+is drawn when the live level is above it by more than `k` times how far the two can be
+expected to differ when nothing has changed (`OnOffTest.liveNoise`, `reference`). That
+has three parts, all from the test's own scatter: the unsteadiness of the live average
+for the averaging time in use; the uncertainty of the noise-off level itself, which is
+only a 10 second average; and what the two ON listens disagreed by. The second part
+does not shrink with a longer live average, so past about 4 seconds more averaging buys
+little: to see less, the listens have to be longer (`?onoff=20`).
+
+Traceability note, 27 Dec 2026. As first written the limit left out the second part.
+The page tests showed it: after a test with the noise on and off the wrong way round, a
+faint spot sat off the wall and stayed there, in a made-up room with nothing in it. A
+trial of 100 empty rooms then drew something in 4 of them (81 of 30,000 maps) even with
+the part put in, because the scatter itself is only roughly known from twelve pieces of
+a listen. So for the live map no direction is taken to be steadier than three quarters
+of all directions (`liveFloor`; the test's own verdict uses the middle one). That gives
+3 of 100 and 27 maps, and costs a little at the edge: a 0.5 dB spot shows on about half
+the maps where it showed on about 60 %. Asking for five times the unsteadiness instead
+of four gives 0 of 100, but then a 0.5 dB spot mostly does not show, so four was kept
+(`?k=5` to try it). `node tests/noise-test-trials.mjs --compare` prints the four cases.
+
+The averaging time is picked by the page (`autoTau`): the shortest of 0.25, 0.5, 1, 2, 4
+and 8 seconds at which the found spot stands twice clear of the limit. On the made-up
+sound fields: a range of 20, 6 or 3 dB gives 0.25 s, 2 dB mostly 0.5 s, 1 dB mostly 4 s
+(1 to 8), 0.5 dB 8 s. Nothing found gives 8 s. `?smooth=` sets it by hand. Above half a second the
+average is of power, not of decibels (`smoothLevels`, fourth argument), because an
+average of decibels reads low on a level that wanders, by about the size of the
+differences being looked for.
+
+The live average starts as the test's own "noise on" average, so the first picture is
+the result of the test, and the live map carries on from it. After a gap in the maps a
+long average starts afresh as a plain average of what has come so far, and the limit is
+wider until it has filled (`gateLevels`, `widen`).
+
+Once a second the page compares the live level with the noise-off level in the
+directions where the test found nothing (`medianRatio`). If the background as a whole
+has moved by a quarter of what the test found, the panel says by how much and asks for
+the test again.
+
+The background-only step of 0.3 is still there, for noise that cannot be switched off:
+hold a pinch for 2 seconds at the noise test. `?limit=bg` goes straight to it, as 0.4
+did. Whichever of the two was done last sets the limit.
+
+Map mode: the noise test runs in PWD and MVDR only (the modes whose map is a level),
+and it was tried in PWD. From 0.5 the page, the question, the test step and the live
+panel all say so when the plug-in is not in PWD.
+
+### What has and has not been checked
+
+Checked on a computer (numbers from the made-up sound fields of `demoLevels`: an even
+background that wanders by about 0.6 dB from map to map, one source, 7 maps a second,
+10 second listens):
+
+| Case | Result |
+|---|---|
+| Source giving a range of 20, 6, 3, 2 and 1 dB | found in 20 of 20 tests each, within 2.2 deg. The range read, averaged over the 20, is within 0.03 dB of the true one |
+| Range 0.5 dB (9 dB under the background) | found in 14 of 20 |
+| Range 0.3 and 0.2 dB | found in 1 of 20 each: under what a 10 s test can see (0.4 dB) |
+| No source | nothing found in 60 of 60 |
+| No source, background rising 1 dB or 3 dB through the test, or jumping 1 dB up or down after the first listen | nothing found in 60 of 60 each. The limit the test reports rises to 1.2 to 2.9 dB |
+| 2 dB range with the background rising 1 dB | found 20 of 20, range read 1.7 to 2.0 dB |
+| 1 dB range with the background rising 1 dB | not found (0 of 20): the two ON listens disagree by as much as the range |
+| 1 dB range next to a steady fan 15 dB up | found 20 of 20 at the source, within 5 deg |
+| Live map after a 20, 3, 1 and 0.5 dB test (averaging 0.25, 0.25, 4 and 8 s) | the spot shows on 300, 300, 300 and 287 of 300 maps, within 2.3 deg; noise off: first clear after 0.6, 0.1, 4.9 and 4.9 s, and nothing shown again once the average had settled (400 maps) |
+| Live map in a room with no source, after a test that found nothing, 300 maps a test | 360 room: something drawn in 3 of 100 tests, on 27 of 30,000 maps. One wall: 1 of 100 tests, 1 map, and "off the wall" raised in 3 of 100. With 3 s listens, one wall: 0 of 100, and "off the wall" in 1 of 100 |
+
+This table is printed by `node tests/noise-test-trials.mjs` (seeded, so it prints the
+same every time). The automatic tests in `tests/stream.test.mjs` hold the same kinds of
+case to pass marks, with fewer trials. The page tests run the
+whole path in the desktop preview and in the emulated headset: the question by hand,
+the three listens by presses, a 1 dB source on one wall read back from the picture, a
+loud source off the wall, on and off the wrong way round, MUSIC, and a 1.5 dB source
+and a background that moves, through the helper.
+
+**Not checked: anything real.** No headset, no microphone, no room. In particular:
+
+- How steady the plug-in's PWD map is on real steady noise. Everything adapts to it,
+  but the listen time, `k` and the averaging steps were chosen on made-up fields.
+- The map reaches the page as 255 steps between its quietest and its loudest direction.
+  With one loud source in the map the quiet directions are coarse: a source 24 dB above
+  the quietest direction makes one step as big as that direction's whole level. For a
+  weak leak with nothing loud in the map (the door test) the steps are fine. A weak leak
+  measured while something much louder is in the map is not: that needs the map sent in
+  decibels or as numbers, which is part of roadmap Phase 2.
+- A real background is not an even wander. Footsteps, traffic and the person in the
+  headset are bursts from one direction. A burst during a listen raises the scatter and
+  so the limit. It is not rejected.
+- The person stands near the mic and is part of the sound field. Moving between the
+  listens changes it.
+- Whether a pinch with each hand is read reliably as the answer to the question.
+- Whether the panel's wording is clear without help.
+
 ## Files
 
 | File | What |
@@ -336,14 +515,15 @@ How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
 | `index.html` | the page and the written steps |
 | `app.js` | see-through session, blue dot, panel, drawing, live map, results |
 | `geometry.js` | the registration maths, no 3D library, tested on its own |
-| `stream.js` | reading the map messages, finding the hotspot, the clock exchange, and the background limit. No 3D library, tested on its own |
-| `room.js` | the surfaces of the room: from the headset's scan, or the touched wall, floor and dome without one. No 3D library, tested on its own |
+| `stream.js` | reading the map messages, finding the hotspot, the clock exchange, the background limit, and the noise on / off test. No 3D library, tested on its own |
+| `room.js` | the surfaces of the room: from the headset's scan, or the touched wall, floor and dome without one, and which map cells look at one wall. No 3D library, tested on its own |
 | `helper/esv_quest_helper.py` | the helper program. Python 3.9 or newer, needs the `cryptography` package |
 | `helper/test_helper.py` | 23 tests of the helper |
 | `helper/collect_licences.py`, `helper/THIRD-PARTY.txt` | used when the helper is packed for Windows |
 | `vendor/three/` | three.js 0.160.0 (MIT), copied in so the page needs no other site and works on a site with no internet |
-| `tests/geometry.test.mjs`, `tests/stream.test.mjs`, `tests/room.test.mjs` | 45 maths checks, run with Node |
-| `tests/run_browser_tests.py` | 147 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, a dead connection, the live map end to end through the helper, and the whole room with a made-up scan, with an emulated scan, and with none |
+| `tests/geometry.test.mjs`, `tests/stream.test.mjs`, `tests/room.test.mjs` | 58 maths checks, run with Node |
+| `tests/noise-test-trials.mjs` | not an automatic test: prints the table of trials of the noise test in this file, so that its figures can be made again |
+| `tests/run_browser_tests.py` | 215 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, a dead connection, the live map end to end through the helper, the whole room with a made-up scan, with an emulated scan, and with none, and (from 0.5) the first question, the noise test and one wall, in the preview, by hand in the emulated headset and through the helper |
 
 ## Run the helper
 
@@ -393,6 +573,18 @@ Recorded result, 27 Dec 2026, same cloud session, page and helper 0.4.0 (whole r
 maths 45 of 45, helper 23 of 23, helper self test 5 of 5 (new: every file the page loads
 is in the package), page 147 of 147. The plug-in is unchanged.
 
+Recorded result, 27 Dec 2026, evening, same cloud session, page and helper 0.5.0 (one
+wall and the noise test): maths 58 of 58, helper 23 of 23, helper self test 5 of 5, page
+215 of 215 (the 147 of 0.4.0, run with `view=room&limit=bg` in the address so that they
+check the 0.4 flow unchanged, and 68 new). The plug-in is unchanged.
+
+Traceability note on the page tests of 0.5.0. The first full run failed in the new
+end-to-end section: the three points were not taken. That section then ran while the page
+of the older end-to-end section was still open in a second emulated headset, and with two
+headsets drawn by software at once the frames were too far apart for a point to be seen
+as held still. It was a fault of the test, not of the page: the section now runs first,
+on its own.
+
 What the tests prove:
 
 - Step 1, as before: the page starts a see-through session, takes points from controllers
@@ -433,17 +625,27 @@ not drawn), `?alpha=0.8` (how solid the colours are), `?globe=0` (no globe on th
 background before a direction is drawn), `?smooth=0.25` (background: seconds of averaging
 before comparing, 0 for none),
 `?sim` (preview with made-up points, no headset), `?demo` (live map with a hotspot made
-up by the page, no helper; `?demo=20,10` fixes it at 20 deg left, 10 deg up), `?test`
+up by the page, no helper; `?demo=20,10` fixes it at 20 deg left, 10 deg up;
+`?demodb=1` makes it 1 dB over the made-up background), `?test`
 (registration test first, even when the helper is there).
+From 0.5: `?view=wall` or `?view=room` (no first question), `?limit=bg` (straight to the
+background-only step after the three points, as in 0.4), `?onoff=10` (noise test: seconds
+for each listen), `?k=4` (noise test and the live map after it: how many times the
+uncertainty a difference must be), `?wallw=5` and `?wallh=3` (one wall: width and height
+in metres of what is drawn on). `?smooth=` also sets the averaging time after a noise
+test, which the page otherwise picks.
 
 ## Known limits
 
 - Registration is redone each time see-through mode starts. Saving it between sessions
   (anchors) comes later.
-- Whole room (0.4.0): walls, floor and ceiling from the headset's scan. Not yet tried on
-  a headset. No account is taken of what the mic can and cannot see. See "The whole room".
-- The background limit lives in the page, not the plug-in, and has only been tried on
-  made-up sound fields. Levels are relative, not dB SPL. See the section above.
+- Whole room (0.4.0): walls, floor and ceiling from the headset's scan. Worked on the
+  headset in the studio on 27 Dec 2026, not measured. No account is taken of what the mic
+  can and cannot see. See "The whole room".
+- One wall and the noise test (0.5.0): not yet tried on a headset, and tried on made-up
+  sound fields only. One wall is a mask on directions, not a filter on reflections. The
+  map adds up all the frequencies the plug-in uses. See "One wall, and the noise test".
+- The limits live in the page, not the plug-in. Levels are relative, not dB SPL.
 - With a plug-in older than 0.3.0, or if the background step is skipped, the map is the
   plug-in's 0 to 1 picture: there is always a brightest spot, even in a quiet room.
 - The averaging of levels in the page (0.25 s) adds to the lag. Judge the 200 ms lag gate

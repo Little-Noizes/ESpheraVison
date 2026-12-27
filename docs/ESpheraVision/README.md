@@ -28,10 +28,23 @@ what is left of the roadmap's Phase 2 is in
 Phase 6b, whole room (27 Dec 2026, headset page and helper 0.4.0, plug-in unchanged at
 0.3.0): the headset page draws the map on every wall, the floor and the ceiling, taken
 from the headset's own scan of the room, instead of on one wall. Built and tested with
-an emulated headset. Not yet tried on a headset. See
+an emulated headset, and it worked on the headset in Castro's studio the same day
+(reported in the chat, not measured). See
 [quest/README.md](../../quest/README.md#the-whole-room-roadmap-phase-6b-page-and-helper-040).
-The build that worked on the rig on 27 Dec 2026 (page and helper 0.3.1) is kept as
-branch `backup/working-2026-12-27`.
+
+Roadmap section 16, one wall and the noise test (27 Dec 2026, headset page and helper
+0.5.0, plug-in unchanged at 0.3.0). After the first door test, where the sound through
+a studio door was too close to the corridor's background to show: the headset first asks
+whether to map one wall or the 360 room, and a noise test (noise on, off, on again)
+measures how far the test noise stands above the background and sets the live map's
+limit and averaging time from it. Built and tested on made-up sound fields and with an
+emulated headset. Not yet tried on a headset. See
+[quest/README.md](../../quest/README.md#one-wall-and-the-noise-test-roadmap-section-16-page-and-helper-050).
+
+Kept unchanged, to go back to: branch `backup/working-2026-12-27` (page and helper
+0.3.1, the build that first worked on the rig) and branch `phase-6b-whole-room` (page
+and helper 0.4.0, the build that worked in the studio). The plug-in is 0.3.0 in all,
+so only the `QuestHelper` folder differs.
 
 | Phase 0 item | State |
 |---|---|
