@@ -638,3 +638,47 @@ test('after a noise test that found nothing, a room with nothing in it stays emp
   assert.ok(t.liveNoise(i, 1000) >= floor && t.liveNoise(i, 8) > t.liveNoise(i, 1000) && t.liveNoise(i, 0.25) > 2 * t.liveNoise(i, 8),
     'a longer average is steadier, down to the uncertainty of the noise-off level and no further');
 });
+
+test('noise test: loud noise that is not steady is still found at its source, and still drawn there', () => {
+  // The studio case: loudspeakers in the room, 25 dB over the background, and a test loop that is
+  // not steady. A sound's level wanders in proportion to how loud it is, so the scatter has to be
+  // taken as a fraction of each listen's own level. Taken in absolute terms (as it was at first),
+  // a loop that moves from speaker to speaker was "found" between the speakers, and the limit in
+  // each speaker's own direction came out 24 dB up, so the speakers themselves were never drawn.
+  const speakers = [[30, 0], [-30, 0], [100, -10]];
+  const run = (seed, kind) => {
+    const r = rng(seed), w = () => [2 * r() - 1, 2 * r() - 1, 2 * r() - 1];
+    let n = 0;
+    const frame = (on) => {
+      let L;
+      if (!on) L = demoLevels(W, H, 0, 0, { sourceDb: null, wander: w() });
+      else if (kind === 'loop') { const sp = speakers[Math.floor(n / 21) % 3]; L = demoLevels(W, H, sp[0], sp[1], { sourceDb: 25, wander: w() }); }   // 3 s each
+      else L = demoLevels(W, H, 30, 0, { sourceDb: 25 + (kind === 'wandering' ? 6 * r() - 3 : 0), wander: w() });
+      if (on) for (let i = 0; i < L.length; i++) L[i] += 1e-4 * 31.6 * (1 + 0.2 * (r() - 0.5));      // the room's own share: every direction, 10 dB under the source
+      n++;
+      return throughTheWire(L);
+    };
+    const t = new OnOffTest(W * H, { seconds: 10, blocks: 4 });
+    for (let p = 0; p < 3; p++) for (let m = 0; m < 70; m++) t.add(p, frame(p !== 1), m / 70);
+    const res = t.finish({ k: 4 });
+    const tau = t.autoTau({ k: 4 }), ref = t.reference(tau, 4), out = new Uint8Array(W * H);
+    let keep = smoothLevels(null, t.on, 1), onSpeaker = 0;
+    for (let m = 0; m < 105; m++) {
+      keep = smoothLevels(keep, frame(true), 1 - Math.exp(-0.14 / tau), tau > 0.5);
+      if (!gateLevels(keep.levels, ref, out).open) continue;
+      const pk = findPeak(asMap(out));
+      if (speakers.some((sp) => angleBetween(pk.az, pk.el, sp[0], sp[1]) < 6)) onSpeaker++;
+    }
+    const at = (az, el) => Math.round((el + 90) / 1.8) * W + Math.round((az + 180) / 1.8);
+    return { res, tau, onSpeaker, limitAtSpeaker: dB(ref.limit[at(30, 0)] / ref.mean[at(30, 0)]), peak: cellDir(res.peak) };
+  };
+  for (const kind of ['steady', 'wandering', 'loop']) {
+    const x = run(77, kind);
+    assert.equal(x.res.found, true, `${kind}: found`);
+    assert.ok(x.res.rangeDb > 18, `${kind}: a large range, ${x.res.rangeDb.toFixed(1)} dB`);
+    assert.ok(speakers.some((sp) => angleBetween(x.peak.az, x.peak.el, sp[0], sp[1]) < 6), `${kind}: found at a loudspeaker, not between them: (${x.peak.az.toFixed(0)}, ${x.peak.el.toFixed(0)})`);
+    assert.equal(x.tau, 0.25, `${kind}: a loud source needs no long average`);
+    assert.ok(x.limitAtSpeaker < 4, `${kind}: the live limit in the speaker's own direction stays near the background: ${x.limitAtSpeaker.toFixed(1)} dB over it`);
+    assert.equal(x.onSpeaker, 105, `${kind}: the live hotspot is on a loudspeaker on every map`);
+  }
+});

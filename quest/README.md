@@ -393,8 +393,8 @@ For every direction:
 |---|---|
 | on, off | average level with the noise on (both listens) and off |
 | D = on - off | for PWD, the power the noise adds in that direction |
-| scatter | how much the average of one piece of a listen (2.5 s) differs from its neighbours, all three listens pooled |
-| repeat | ON minus ON again |
+| scatter | how much the average of one piece of a listen (2.5 s) differs from its neighbours, as a fraction of that listen's own level, all three listens pooled |
+| repeat | ON against ON again, as a fraction of their level |
 | uncertainty of D | from the scatter (as it averages down over a listen) and half the repeat |
 
 A direction is "found" if D is more than `?k=4` times its own uncertainty, and no
@@ -425,7 +425,22 @@ only a 10 second average; and what the two ON listens disagreed by. The second p
 does not shrink with a longer live average, so past about 4 seconds more averaging buys
 little: to see less, the listens have to be longer (`?onoff=20`).
 
-Traceability note, 27 Dec 2026. As first written the limit left out the second part.
+The scatter that counts for the live map is the background's. All three listens give
+the steadier figure for it, but never more than twice what the OFF listen alone shows,
+so that a test noise that is itself unsteady does not raise the limit.
+
+Traceability note, 27 Dec 2026, loud noise that is not steady. As first written the
+scatter was pooled in absolute terms. A sound's level wanders in proportion to how loud
+it is, so a loud test noise scatters far more, in absolute terms, than the background it
+is compared with. With steady noise that only made the test think it saw less well. With
+a loop that moves from speaker to speaker (as used in the studio on 27 Dec) a trial gave
+"range 19 dB" at a point between two speakers, an averaging time of 8 s, and a live
+limit 24 dB up in each speaker's own direction, so the speakers themselves were never
+drawn. Found by trying that case before the build went out, not by a test. The scatter
+is now a fraction of each listen's own level, the repeat likewise, and the case is in
+the tests and in the trial table.
+
+Traceability note, 27 Dec 2026, the empty room. As first written the limit left out the second part.
 The page tests showed it: after a test with the noise on and off the wrong way round, a
 faint spot sat off the wall and stayed there, in a made-up room with nothing in it. A
 trial of 100 empty rooms then drew something in 4 of them (81 of 30,000 maps) even with
@@ -473,14 +488,15 @@ background that wanders by about 0.6 dB from map to map, one source, 7 maps a se
 |---|---|
 | Source giving a range of 20, 6, 3, 2 and 1 dB | found in 20 of 20 tests each, within 2.2 deg. The range read, averaged over the 20, is within 0.03 dB of the true one |
 | Range 0.5 dB (9 dB under the background) | found in 14 of 20 |
-| Range 0.3 and 0.2 dB | found in 1 of 20 each: under what a 10 s test can see (0.4 dB) |
+| Range 0.3 and 0.2 dB | found in 2 of 20 and 1 of 20: under what a 10 s test can see (0.4 dB) |
 | No source | nothing found in 60 of 60 |
-| No source, background rising 1 dB or 3 dB through the test, or jumping 1 dB up or down after the first listen | nothing found in 60 of 60 each. The limit the test reports rises to 1.2 to 2.9 dB |
+| No source, background rising 1 dB or 3 dB through the test, or jumping 1 dB up or down after the first listen | nothing found in 60 of 60 each. The limit the test reports rises to 1.2 to 2.8 dB |
 | 2 dB range with the background rising 1 dB | found 20 of 20, range read 1.7 to 2.0 dB |
 | 1 dB range with the background rising 1 dB | not found (0 of 20): the two ON listens disagree by as much as the range |
 | 1 dB range next to a steady fan 15 dB up | found 20 of 20 at the source, within 5 deg |
 | Live map after a 20, 3, 1 and 0.5 dB test (averaging 0.25, 0.25, 4 and 8 s) | the spot shows on 300, 300, 300 and 287 of 300 maps, within 2.3 deg; noise off: first clear after 0.6, 0.1, 4.9 and 4.9 s, and nothing shown again once the average had settled (400 maps) |
-| Live map in a room with no source, after a test that found nothing, 300 maps a test | 360 room: something drawn in 3 of 100 tests, on 27 of 30,000 maps. One wall: 1 of 100 tests, 1 map, and "off the wall" raised in 3 of 100. With 3 s listens, one wall: 0 of 100, and "off the wall" in 1 of 100 |
+| Live map in a room with no source, after a test that found nothing, 300 maps a test | 360 room: something drawn in 3 of 100 tests, on 28 of 30,000 maps. One wall: 1 of 100 tests, 1 map, and "off the wall" raised in 3 of 100. With 3 s listens, one wall: 0 of 100, and "off the wall" in 2 of 100 |
+| Loud noise in the room, 25 dB over the background: steady, wandering 3 dB either way from map to map, and a loop that moves from speaker to speaker every 3 s | found at a loudspeaker each time (range 25, 26 and 22 dB), averaging 0.25 s, live limit 1 to 2 dB over the background in the speaker's own direction, live hotspot on a loudspeaker on 210 of 210 maps |
 
 This table is printed by `node tests/noise-test-trials.mjs` (seeded, so it prints the
 same every time). The automatic tests in `tests/stream.test.mjs` hold the same kinds of
@@ -521,7 +537,7 @@ and a background that moves, through the helper.
 | `helper/test_helper.py` | 23 tests of the helper |
 | `helper/collect_licences.py`, `helper/THIRD-PARTY.txt` | used when the helper is packed for Windows |
 | `vendor/three/` | three.js 0.160.0 (MIT), copied in so the page needs no other site and works on a site with no internet |
-| `tests/geometry.test.mjs`, `tests/stream.test.mjs`, `tests/room.test.mjs` | 58 maths checks, run with Node |
+| `tests/geometry.test.mjs`, `tests/stream.test.mjs`, `tests/room.test.mjs` | 59 maths checks, run with Node |
 | `tests/noise-test-trials.mjs` | not an automatic test: prints the table of trials of the noise test in this file, so that its figures can be made again |
 | `tests/run_browser_tests.py` | 215 page checks in Chrome: previews, an emulated Quest 3 with controllers and with hands, the panel's place in view, the background step, a dead connection, the live map end to end through the helper, the whole room with a made-up scan, with an emulated scan, and with none, and (from 0.5) the first question, the noise test and one wall, in the preview, by hand in the emulated headset and through the helper |
 
@@ -574,7 +590,7 @@ maths 45 of 45, helper 23 of 23, helper self test 5 of 5 (new: every file the pa
 is in the package), page 147 of 147. The plug-in is unchanged.
 
 Recorded result, 27 Dec 2026, evening, same cloud session, page and helper 0.5.0 (one
-wall and the noise test): maths 58 of 58, helper 23 of 23, helper self test 5 of 5, page
+wall and the noise test): maths 59 of 59, helper 23 of 23, helper self test 5 of 5, page
 215 of 215 (the 147 of 0.4.0, run with `view=room&limit=bg` in the address so that they
 check the 0.4 flow unchanged, and 68 new). The plug-in is unchanged.
 
@@ -584,6 +600,12 @@ of the older end-to-end section was still open in a second emulated headset, and
 headsets drawn by software at once the frames were too far apart for a point to be seen
 as held still. It was a fault of the test, not of the page: the section now runs first,
 on its own.
+
+The first run on GitHub (52085045772) then failed one check of 215: "nothing is drawn on
+the wall" read a faint blue where it expected bare wall. The point it looked at follows
+the hotspot, and that time it landed on one of the faint grid lines the page draws on
+the wall every 0.5 m. Also a fault of the test: the point now keeps 2.5 cm clear of the
+lines.
 
 What the tests prove:
 

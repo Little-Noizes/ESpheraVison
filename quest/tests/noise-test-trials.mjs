@@ -106,6 +106,46 @@ for (const db of [20, 3, 1, 0.5]) {
   }
 }
 
+// Loud noise that is not steady: the studio case. Loudspeakers 25 dB over the background, with
+// the room's own share 10 dB under them in every direction. 'steady' noise, noise whose level
+// 'wanders' 3 dB either way from map to map, and a 'loop' that moves from speaker to speaker
+// every 3 seconds. The scatter is taken as a fraction of each listen's own level so that these
+// do not raise the limit in the speakers' own directions (quest/README.md, traceability note).
+{
+  const SPK = [[30, 0], [-30, 0], [100, -10]];
+  for (const kind of ['steady', 'wanders', 'loop']) {
+    for (const seed of [1, 2]) {
+      const r = rngf(seed), w = () => [2 * r() - 1, 2 * r() - 1, 2 * r() - 1];
+      let n = 0;
+      const frame = (on) => {
+        let L;
+        if (!on) L = demoLevels(W, H, 0, 0, { sourceDb: null, wander: w() });
+        else if (kind === 'loop') { const sp = SPK[Math.floor(n / 21) % 3]; L = demoLevels(W, H, sp[0], sp[1], { sourceDb: 25, wander: w() }); }
+        else L = demoLevels(W, H, 30, 0, { sourceDb: 25 + (kind === 'wanders' ? 6 * r() - 3 : 0), wander: w() });
+        if (on) { const add = 1e-4 * Math.pow(10, 2.5) * 0.1; for (let i = 0; i < L.length; i++) L[i] += add * (1 + 0.2 * (r() - 0.5)); }
+        n++;
+        return wire(L);
+      };
+      const t = new OnOffTest(W * H, { seconds: 10, blocks: 4 });
+      for (let p = 0; p < 3; p++) for (let m = 0; m < 70; m++) t.add(p, frame(p !== 1), m / 70);
+      const res = t.finish({ k: 4 });
+      const tau = t.autoTau({ k: 4 }), ref = t.reference(tau, 4), out = new Uint8Array(W * H), alpha = 1 - Math.exp(-0.14 / tau);
+      let keep = smoothLevels(null, t.on, 1), open = 0, onSpk = 0;
+      for (let m = 0; m < 210; m++) {
+        keep = smoothLevels(keep, frame(true), alpha, tau > 0.5);
+        if (!gateLevels(keep.levels, ref, out).open) continue;
+        open++;
+        const p = findPeak({ width: W, height: H, hfov: 360, vfov: 180, cells: out });
+        if (SPK.some((sp) => angleBetween(p.az, p.el, sp[0], sp[1]) < 6)) onSpk++;
+      }
+      const at = (az, el) => Math.round((el + 90) / 1.8) * W + Math.round((az + 180) / 1.8);
+      const lim = (i) => dB(ref.limit[i] / ref.mean[i]);
+      const q = pk(res);
+      console.log(`loud noise, ${kind}: found ${res.found}${q ? `, range ${res.rangeDb.toFixed(1)} dB at (${q.az.toFixed(0)}, ${q.el.toFixed(0)})` : ''}, averaging ${tau} s; live limit ${lim(at(30, 0)).toFixed(1)} dB over the background at speaker 1, ${lim(at(180, 0)).toFixed(1)} dB behind; live: drawn on ${open} of 210 maps, hotspot on a speaker on ${onSpk}`);
+    }
+  }
+}
+
 // --compare: four ways of setting the live map's limit, on the same 100 empty rooms and on weak
 // sources. This is where "no direction steadier than three quarters of them" and k = 4 came from
 // (quest/README.md, traceability note of 27 Dec 2026).

@@ -822,6 +822,13 @@ def main():
             except Exception as err:                                    # a picture for the record only
                 print(f"  (no panel picture {name}: {err})")
 
+        def clear_of_grid(v):
+            # The page draws a faint grid on the wall, a line every 0.5 m. A colour read on a line is
+            # the line's, not the map's: on GitHub (run 52085045772) a point that follows the hotspot
+            # landed on one. Move such a point 2.5 cm to the side of the line.
+            line = round(v / 0.5) * 0.5
+            return v if abs(v - line) >= 0.015 else line + (0.025 if v >= line else -0.025)
+
         def ang(az1, el1, az2, el2):
             a = (math.radians(az1), math.radians(el1)); b = (math.radians(az2), math.radians(el2))
             d = (math.cos(a[1]) * math.cos(b[1]) * math.cos(a[0] - b[0]) + math.sin(a[1]) * math.sin(b[1]))
@@ -861,7 +868,8 @@ def main():
         chk.ok(b["open"] and b["overDb"] is not None and 0.4 < b["overDb"] < 1.8 and "Noise test: range" in b["line"] and "averaging" in b["line"],
                "live: the spot reads about 1 dB above the background, and the panel gives the range and the averaging time", b["line"])
         chk.ok(pk["front"] and ang(pk["az"], pk["el"], 20, 10) < 5, "live: the hotspot is on the wall, at the source", f"{pk['az']:.1f}, {pk['el']:.1f}")
-        px = page.evaluate(f"__esv.pixelAt([{pk['p'][0] + 0.02}, {pk['p'][1] + 0.02}, {-1.5 + 0.003}])")
+        spot = f"[{clear_of_grid(pk['p'][0] + 0.02)}, {clear_of_grid(pk['p'][1] + 0.02)}, {-1.5 + 0.003}]"
+        px = page.evaluate(f"__esv.pixelAt({spot})")
         chk.ok(px[0] > 180 and px[1] < 110 and px[2] < 90, "drawn red on the wall at the hotspot: a source 6 dB under the background", str(px))
         chk.ok(page.evaluate("__esv.off") is None and not [w for w in page.evaluate("__esv.warnings") if "off the wall" in w],
                "nothing is reported off the wall")
@@ -882,9 +890,9 @@ def main():
                "a loud source behind the mic is seen as off the wall", f"{off['az']:.0f}, {off['el']:.0f}, {off['db']:.1f} dB over")
         chk.ok("Stronger sound from off the wall: 1" in warn and "deg left, level" in warn and "above the background" in warn,
                "the panel says so, and where", warn[:120])
-        px = page.evaluate(f"__esv.pixelAt([{pk['p'][0] + 0.02}, {pk['p'][1] + 0.02}, {-1.5 + 0.003}])")
+        px = page.evaluate(f"__esv.pixelAt({spot})")
         chk.ok(not page.evaluate("__esv.markerVisible") and page.evaluate("__esv.peak") is None and abs(px[0] - 58) < 25 and abs(px[1] - 66) < 25,
-               "and nothing is drawn on the wall for it: no colours, no cross", str(px))
+               "and nothing is drawn on the wall for it: no colours, no cross", f"{px} at {spot}")
         chk.ok("No hotspot on the wall" in page.evaluate("__esv.hotspotLine") or "Nothing above the background" in page.evaluate("__esv.background.line"),
                "the panel says there is nothing on the wall", page.evaluate("__esv.background.line"))
         save_panel(page, "panel-wall-off-wall.png")

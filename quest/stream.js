@@ -503,9 +503,10 @@ const dB = (ratio) => 10 * Math.log10(ratio);
  * What finish() works out, for every direction:
  *   on, off   : average level with the noise on (both listens) and off. Averages of power.
  *   D         : on - off. For PWD: the power the noise adds in that direction.
- *   scatter   : how much the average of one piece of a listen differs from its neighbours,
- *               all three listens pooled. This is how steady the room was, measured, not assumed.
- *   repeat    : ON minus ON again.
+ *   scatter   : how much the average of one piece of a listen differs from its neighbours, as a
+ *               fraction of that listen's level, all three listens pooled. This is how steady the
+ *               room was, measured, not assumed.
+ *   repeat    : ON against ON again, as a fraction of their level.
  *   A direction counts as found if D is more than k times its own uncertainty, where the
  *   uncertainty comes from the scatter and from the repeat. No direction is taken to be steadier
  *   than the typical one (the middle value over all of them).
@@ -553,12 +554,18 @@ export class OnOffTest {
     for (let p = 0; p < 3; p++) {
       if (maps[p] < minMaps) return { ok: false, phase: p, reason: `only ${maps[p]} maps arrived while listening with the noise ${p === 1 ? 'off' : 'on'}` };
     }
-    // the average of each listen, and how its pieces scatter round their own average
+    // The average of each listen, and how its pieces scatter round their own average. The scatter
+    // is kept as a fraction of that listen's own level: a sound's level wanders in proportion to
+    // how loud it is, so a loud test noise scatters by far more, in absolute terms, than the
+    // background it is compared with. Pooled in absolute terms (as it was at first, 27 Dec 2026),
+    // a loud noise that was not steady, a loop that moves from speaker to speaker, set a limit so
+    // high in its own direction that the speaker itself was not drawn.
     const m = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
-    const ss = new Float64Array(n);
+    const ssAll = new Float64Array(n), ssOff = new Float64Array(n);     // sums of squares, each as a fraction of its listen's level
     const pieces = [0, 0, 0];
     let dof = 0;
     const piece = new Float64Array(n);
+    const TINY = 1e-30;
     for (let p = 0; p < 3; p++) {
       const used = [];
       for (let b = 0; b < this.K; b++) if (this.cnt[p][b] > 0) used.push(b);
@@ -572,23 +579,31 @@ export class OnOffTest {
       for (let i = 0; i < n; i++) { m[p][i] /= maps[p]; piece[i] /= used.length; }
       for (const b of used) {
         const s = this.sum[p][b], c = this.cnt[p][b];
-        for (let i = 0; i < n; i++) { const d = s[i] / c - piece[i]; ss[i] += d * d; }
+        for (let i = 0; i < n; i++) {
+          const d = (s[i] / c - piece[i]) / Math.max(piece[i], TINY);
+          ssAll[i] += d * d;
+          if (p === 1) ssOff[i] += d * d;
+        }
       }
     }
+    const dofOff = pieces[1] - 1;
     const mean = new Float32Array(n), on = new Float32Array(n);
     const relD = new Float32Array(n), relB = new Float32Array(n), relR = new Float32Array(n);
     const vOn = (1 / pieces[0] + 1 / pieces[2]) / 4, vOff = 1 / pieces[1];
-    const TINY = 1e-30;
     for (let i = 0; i < n; i++) {
       const off = Math.max(m[1][i], TINY);
-      const s2 = dof > 0 ? ss[i] / dof : 0;                 // scatter of one piece
-      const half = (m[0][i] - m[2][i]) / 2;                 // half of ON minus ON again
+      const s2 = dof > 0 ? ssAll[i] / dof : 0;              // scatter of one piece, all three listens, as a fraction of the level
+      // ON against ON again, as a fraction of their own level: how far the room moved between them
+      const half = Math.abs(m[0][i] - m[2][i]) / Math.max(m[0][i] + m[2][i], TINY);
       mean[i] = off; on[i] = (m[0][i] + m[2][i]) / 2;
-      relB[i] = Math.sqrt(s2) / off;
-      relR[i] = Math.abs(half) / off;
-      relD[i] = Math.sqrt(s2 * (vOn + vOff) + half * half) / off;
+      // For the live map the scatter that counts is the background's. All three listens give the
+      // steadier figure for it, unless the noise itself is unsteady: so never more than twice
+      // what the OFF listen alone shows.
+      const s2live = dofOff > 0 ? Math.min(s2, 4 * ssOff[i] / dofOff) : s2;
+      relB[i] = Math.sqrt(s2live);
+      relR[i] = half;
+      relD[i] = Math.sqrt(s2 * (vOn + vOff) + half * half);
     }
-    // No direction is taken to be steadier than the typical one.
     const inMask = (i) => !mask || mask[i];
     // typical(a, q): the value that a share q of the directions are under (0.5 = the middle one)
     const typical = (a, q = 0.5) => { const v = []; for (let i = 0; i < n; i += 3) v.push(a[i]); v.sort((x, y) => x - y); return v[Math.min(v.length - 1, Math.floor(q * v.length))] || 0; };
