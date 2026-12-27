@@ -443,14 +443,14 @@ the tests and in the trial table.
 Traceability note, 27 Dec 2026, the empty room. As first written the limit left out the second part.
 The page tests showed it: after a test with the noise on and off the wrong way round, a
 faint spot sat off the wall and stayed there, in a made-up room with nothing in it. A
-trial of 100 empty rooms then drew something in 4 of them (81 of 30,000 maps) even with
+trial of 100 empty rooms then drew something in 4 of them (90 of 30,000 maps) even with
 the part put in, because the scatter itself is only roughly known from twelve pieces of
 a listen. So for the live map no direction is taken to be steadier than three quarters
 of all directions (`liveFloor`; the test's own verdict uses the middle one). That gives
-3 of 100 and 27 maps, and costs a little at the edge: a 0.5 dB spot shows on about half
-the maps where it showed on about 60 %. Asking for five times the unsteadiness instead
-of four gives 0 of 100, but then a 0.5 dB spot mostly does not show, so four was kept
-(`?k=5` to try it). `node tests/noise-test-trials.mjs --compare` prints the four cases.
+3 of 100 and 28 maps, and costs a little at the edge: a 0.5 dB spot shows on 58 % of
+the maps where it showed on 66 %. Asking for five times the unsteadiness instead of
+four gives 0 of 100, but then a 0.5 dB spot shows on only 17 % of the maps, so four was
+kept (`?k=5` to try it). `node tests/noise-test-trials.mjs --compare` prints the four cases.
 
 The averaging time is picked by the page (`autoTau`): the shortest of 0.25, 0.5, 1, 2, 4
 and 8 seconds at which the found spot stands twice clear of the limit. On the made-up
