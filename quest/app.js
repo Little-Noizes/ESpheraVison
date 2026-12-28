@@ -61,6 +61,12 @@
  *               is held.
  *   The first question = a pinch with the LEFT hand for one wall, with the RIGHT hand for the
  *               360 room (the panel shows the two side by side).
+ *   The second question (from 0.5.1, after the three points) = LEFT hand for no test: the live
+ *               map at once, with no limit, always showing its loudest spot. RIGHT hand for the
+ *               noise test. Up to 0.5.0 "no test" took two holds of 2 s, one at the noise test
+ *               and one at the background step. On the headset, 28 Dec 2026, a held hand pinch
+ *               was read as a quick one, which started the test instead. A choice this common
+ *               must not hang on a timed hold.
  *   The panel = floats straight ahead, just above the middle of the view, and follows the
  *               head (geometry.js, panelTarget). It was to one side until 0.2.0, which put it
  *               out of view on the headset.
@@ -85,6 +91,9 @@
  *   ?view=wall  live map: no first question, one wall. ?view=room: no first question, 360 room
  *   ?limit=bg   live map: after the three points go straight to the background step, as up to
  *               0.4, with no noise test offered
+ *   ?limit=off  live map: no second question and no limit: the live map straight after the three
+ *               points, always showing its loudest spot
+ *   ?limit=test live map: no second question, straight to the noise test, as in 0.5.0
  *   ?onoff=10   noise test: seconds for each of the three listens
  *   ?k=4        noise test: how many times its own uncertainty a difference must be to count,
  *               and how far above the noise-off level, in the same terms, the live map draws
@@ -110,8 +119,8 @@ import { surfaceFromPlane, usablePlane, wallSurface, knownSurfaces, domeCuts, bo
 import { parseMessage, findPeak, angleBetween, ClockSync, median, MAP_MODES, mapLevels, encodeLevels, smoothLevels, Background, gateLevels, demoLevels, LEVEL_MODES, LOG_MODES,
   cellDirection, OnOffTest, maskCells, medianRatio } from './stream.js';
 
-const VERSION = '0.5.0';
-const BUILD = '27 Dec 2026';
+const VERSION = '0.5.1';
+const BUILD = '28 Dec 2026';
 
 const query = new URLSearchParams(location.search);
 const numParam = (k, d) => { const v = parseFloat(query.get(k)); return Number.isFinite(v) ? v : d; };
@@ -140,7 +149,10 @@ const GATE_DB = Math.min(20, Math.max(0, numParam('gate', 3)));
 const SMOOTH_S = Math.min(20, Math.max(0, numParam('smooth', 0.25)));
 const SMOOTH_GIVEN = query.has('smooth');            // the averaging time was set in the address: the page does not pick it
 const VIEW_PRESET = query.get('view') === 'wall' ? 'wall' : (query.get('view') === 'room' ? 'room' : null);
-const LIMIT_STEP = query.get('limit') === 'bg' ? 'bgReady' : 'rangeReady';   // the step after the three points
+// How the live map's limit is set. null = the page asks after the three points (the second
+// question). The desktop preview has no hands to answer with, so it takes the noise test.
+const LIMIT_PRESET = ['bg', 'off', 'test'].includes(query.get('limit')) ? query.get('limit') : (SIM ? 'test' : null);
+const LIMIT_STEP = LIMIT_PRESET === 'bg' ? 'bgReady' : 'rangeReady';   // the step in which a limit is set
 const ONOFF_SECONDS = Math.min(60, Math.max(1, numParam('onoff', query.has('sim') ? 2 : 10)));
 const ONOFF_BLOCKS = 4;          // each listen of the noise test is cut into this many pieces
 const K_SIGMA = Math.min(10, Math.max(1, numParam('k', 4)));
@@ -469,6 +481,7 @@ function onSelectEnd(i) {
   panelDirty = true;
   const act = holdAction(held);
   if (state === 'ask') { chooseView(i); return; }              // the hand that pinched is the answer
+  if (state === 'limitAsk') { chooseLimit(i); return; }        // and here too
   if (act === 'noscan') { leaveRoomStep('skipped'); return; }
   if (state === 'roomAsk') { startRoomCapture(); return; }     // any quick pinch or trigger: no point is being taken
   if (ROOM_STEPS.includes(state)) return;
@@ -478,7 +491,7 @@ function onSelectEnd(i) {
   if (act === 'stoptest') { rng.filling = null; state = 'rangeReady'; message = 'Noise test stopped.'; syncMapShown(); return; }
   if (act === 'skip') { leaveBackgroundStep(); return; }
   if (act === 'stop') { bg.data = bg.set ? bg.data : null; state = 'bgReady'; message = 'Listening stopped.'; syncMapShown(); return; }
-  if (act === 'again') { state = LIMIT_STEP; message = ''; live.peak = null; live.history.length = 0; syncMapShown(); return; }
+  if (act === 'again') { state = LIMIT_PRESET ? LIMIT_STEP : 'limitAsk'; message = ''; live.peak = null; live.history.length = 0; syncMapShown(); return; }
   if (state === 'rangeReady') { startRange(); return; }    // any quick pinch or trigger: no point is being taken
   if (state === 'rangeWait') { listenRange(); return; }
   if (state === 'rangeListen') return;
@@ -500,7 +513,7 @@ function onSelectEnd(i) {
 // What letting go of a held press does, by how long it has been held. null = an ordinary press.
 function holdAction(held) {
   if (held < HOLD_MS) return null;
-  if (state === 'ask') return null;                        // there, any press is an answer
+  if (state === 'ask' || state === 'limitAsk') return null;   // there, any press is an answer, however long it is held
   if (ROOM_STEPS.includes(state)) return 'noscan';
   const long = held >= 2 * HOLD_MS;
   if (runMode === 'live') {
@@ -511,7 +524,7 @@ function holdAction(held) {
       if (state === 'rangeListen' || state === 'rangeWait') return long ? 'restart' : 'stoptest';
       if (state === 'bgReady') return long ? 'restart' : 'skip';
       if (state === 'bgListen') return long ? 'restart' : 'stop';
-      if (state === 'live') return (long || !levelsArriving()) ? 'restart' : 'again';
+      if (state === 'live') return (long || !levelsArriving() || LIMIT_PRESET === 'off') ? 'restart' : 'again';
     }
   }
   return 'restart';
@@ -523,7 +536,7 @@ const HOLD_WORDS = {
   stoptest: () => 'stop the noise test',
   skip: () => (rng.set ? 'keep the test result you have' : bg.set ? 'keep the background you have' : 'carry on without a background'),
   stop: () => 'stop listening',
-  again: () => (LIMIT_STEP === 'bgReady' ? 'listen to the background again' : 'do the noise test again'),
+  again: () => (!LIMIT_PRESET ? 'choose again: no test, or the noise test' : LIMIT_STEP === 'bgReady' ? 'listen to the background again' : 'do the noise test again'),
   noscan: () => 'carry on without a scan of the room',
 };
 
@@ -558,6 +571,44 @@ function enterSetUp() {
   panelDirty = true;
 }
 
+/* ------------------------- the second question: no test, or the noise test (from 0.5.1) */
+
+// The step that follows the three points, and a hold of 2 s in the live map.
+function limitEntry() {
+  if (LIMIT_PRESET === 'off') return 'live';
+  return LIMIT_PRESET ? LIMIT_STEP : 'limitAsk';
+}
+
+// Forget any limit that is set (noise test or background), and leave the registration alone.
+function clearLimit() {
+  bg.data = null; bg.set = false; bg.info = null; bg.gate = null; bg.skipped = false; bg.why = '';
+  rng.test = null; rng.filling = null; rng.set = false; rng.result = null; rng.ref = null; rng.where = null; rng.outside = null; rng.driftDb = null;
+}
+
+// No test: the live map at once, with no limit. It always shows its loudest spot.
+function noLimit(announce = true) {
+  clearLimit();
+  bg.skipped = true;
+  state = 'live'; message = '';
+  live.peak = null; live.history.length = 0;
+  if (announce) { showFlash('No test: live map'); beep(true); }
+  if (stream.map) onMap(stream.map, false);
+  syncMapShown();
+}
+
+// Answered by which hand pinched, as the first question is: left = no test, right = the noise test.
+function chooseLimit(i) {
+  const hand = inputInfo[i] ? inputInfo[i].handedness : 'none';
+  if (hand !== 'left' && hand !== 'right') {
+    message = `Could not tell which hand that was. ${usingController() ? 'Pull the LEFT trigger' : 'Pinch with your LEFT hand'} for no test, the RIGHT for the noise test.`;
+    beep(false); panelDirty = true; return;
+  }
+  if (hand === 'left') { noLimit(); return; }
+  state = LIMIT_STEP; message = '';
+  showFlash('Noise test'); beep(true);
+  syncMapShown();
+}
+
 const usingController = () => probeKind.includes('controller');
 const pointerWord = () => (usingController() ? 'controller' : 'finger');
 const pressWord = () => (usingController() ? 'pull the other trigger' : 'pinch with the other hand');
@@ -581,7 +632,9 @@ function confirm(p, still = true) {
       if (runMode === 'live') {
         buildLive();
         // next: the noise test (or the background step), unless the plug-in sends no levels to do it with
-        if (stream.map && !stream.map.scale) { state = 'live'; bg.why = 'no-levels'; } else state = LIMIT_STEP;
+        if (stream.map && !stream.map.scale) { state = 'live'; bg.why = 'no-levels'; }
+        else if (LIMIT_PRESET === 'off') { noLimit(false); }
+        else state = limitEntry();
         if (stream.map) onMap(stream.map, false);
         syncMapShown();
       } else {
@@ -1337,7 +1390,7 @@ function onMap(map, isNew = true) {
     }
   } else {
     bg.levels = null;
-    if (isNew && !map.scale && (state === 'bgReady' || state === 'rangeReady')) { bg.why = 'no-levels'; state = 'live'; }   // an older plug-in: no limit step
+    if (isNew && !map.scale && (state === 'bgReady' || state === 'rangeReady' || state === 'limitAsk')) { bg.why = 'no-levels'; state = 'live'; }   // an older plug-in: no limit step
   }
   if (mask && drawn === map) {
     // one wall with no limit in use: the plug-in's own picture, kept to the wall
@@ -1614,6 +1667,12 @@ function stepText() {
       { head: '360 ROOM', text: 'Every wall, the floor and the ceiling, with the test noise in this room.',
         how: ctl ? 'Pull the RIGHT trigger' : 'Pinch with your RIGHT hand' }],
       notes: modeNote() ? [modeNote()] : [] };
+    case 'limitAsk': return { title: 'Use the noise test?', numbered: false, lines: [], boxes: [
+      { head: 'NO TEST', text: `The map shows the loudest spot${view === 'wall' ? ' on the wall' : ''} at once. Nothing to switch. For noise you can hear clearly.`,
+        how: ctl ? 'Pull the LEFT trigger' : 'Pinch with your LEFT hand' },
+      { head: 'NOISE TEST', text: 'Noise on, off, on: you switch it each time. For noise close to the background, or under it.',
+        how: ctl ? 'Pull the RIGHT trigger' : 'Pinch with your RIGHT hand' }],
+      notes: [] };
     case 'rangeReady': {
       const again = !!activeRef();
       const lines = [
@@ -1673,7 +1732,9 @@ function stepText() {
     case 'live': return { title: 'Live map', numbered: false, small: true, lines: [
       `${activeRef() ? 'Only sound above the background is drawn. ' : ''}You can walk around. Do not move the mic.`,
       `To check a point: ${A} ${ctl ? 'controller' : 'index finger'} on it, keep it there, ${ctl ? `pull the ${B} trigger once` : `pinch once with the ${B} hand`}.`,
-      levelsArriving() ? `Hold a pinch 2 s: ${LIMIT_STEP === 'bgReady' ? 'background' : 'noise test'} again. 4 s: the three points again.` : 'Mic moved? Hold a pinch for 2 seconds to take the three points again.'] };
+      levelsArriving() && LIMIT_PRESET !== 'off'
+        ? `Hold a pinch 2 s: ${!LIMIT_PRESET ? 'test or no test' : LIMIT_STEP === 'bgReady' ? 'background' : 'noise test'} again. 4 s: the three points again.`
+        : 'Mic moved? Hold a pinch for 2 seconds to take the three points again.'] };
     default: return { title: '', numbered: false, lines: [] };
   }
 }
@@ -1733,7 +1794,7 @@ function backgroundLine() {
 function liveWarnings() {
   const out = [];
   const note = modeNote();
-  if (note && mapsArriving()) out.push(note);
+  if (note && mapsArriving() && !bg.skipped) out.push(note);      // with no limit in use any map mode will do
   if (live.off) {
     out.push(`Stronger sound from off the wall: ${dirText(live.off.az, live.off.el)}, seen from the red dot${live.off.db === null ? '' : ` (${fmt(live.off.db, 1)} dB above the background)`}. A reflection, or another path.`);
   }
@@ -1799,8 +1860,8 @@ function drawPanel(now) {
   });
   y += 4;
 
-  // the first question: the two answers side by side, each under the hand that gives it
-  if (state === 'ask') {
+  // the two questions: the two answers side by side, each under the hand that gives it
+  if (step.boxes) {
     const top = 158, bottom = H - 128, gap = 20, bw = (W - 80 - gap) / 2;
     step.boxes.forEach((b, k) => {
       const x = 40 + k * (bw + gap);
@@ -1920,12 +1981,12 @@ function drawPanel(now) {
     else text = `Let go now: ${HOLD_WORDS[act]()}.`;
     g.fillStyle = '#ffd166';
     g.fillText(text, 40, H - 44, W - 80);
-  } else if (state === 'bgReady' || state === 'bgListen' || ROOM_STEPS.includes(state) || RANGE_STEPS.includes(state) || state === 'ask') {
+  } else if (state === 'bgReady' || state === 'bgListen' || ROOM_STEPS.includes(state) || RANGE_STEPS.includes(state) || state === 'ask' || state === 'limitAsk') {
     g.fillStyle = '#8fb8d8';
     g.fillText(state === 'bgListen' ? 'To stop listening, hold a pinch for 2 seconds.'
       : state === 'rangeListen' ? 'To stop the noise test, hold a pinch for 2 seconds.'
       : state === 'roomCheck' ? 'To carry on without waiting, hold a pinch for 2 seconds.'
-      : state === 'ask' ? `No point is taken in this step. The ${usingController() ? 'trigger you pull' : 'hand you pinch with'} is the answer.`
+      : (state === 'ask' || state === 'limitAsk') ? `No point is taken in this step. The ${usingController() ? 'trigger you pull' : 'hand you pinch with'} is the answer.`
       : 'No point is taken in this step: pinch with either hand.', 40, H - 44, W - 80);
   } else {
     const d = dotLine();
@@ -2006,7 +2067,7 @@ function frame(time, xrFrame) {
     }
     if (SIM && state === 'rangeWait' && now - rng.waitT0 > 400) listenRange();
     if (live.marker) updateLiveMarker();
-    if ((state === 'live' || state === 'bgReady' || state === 'rangeReady' || state === 'rangeWait' || state === 'ask' || ROOM_STEPS.includes(state))
+    if ((state === 'live' || state === 'bgReady' || state === 'rangeReady' || state === 'rangeWait' || state === 'ask' || state === 'limitAsk' || ROOM_STEPS.includes(state))
       && now - lastPanelDraw > 500) panelDirty = true;     // keep the stream line current
     if (press && now - lastPanelDraw > 80) panelDirty = true;
     if (flash && now >= flash.until) { flash = null; panelDirty = true; }
@@ -2062,7 +2123,7 @@ function resultsText() {
       L.push(`Background limit: set from a ${fmt(BG_SECONDS, 0)} s listen (${bg.info.maps} maps, ${MAP_MODES[bg.mode] || 'mode ' + bg.mode}). A direction is drawn only above its loudest background + ${fmt(GATE_DB, 1)} dB. Levels averaged over ${fmt(SMOOTH_S, 2)} s.`);
       L.push(`Background: ${bg.info.spreadDb === null ? 'evenness not known' : 'loudest direction ' + fmt(bg.info.spreadDb, 1) + ' dB above the quietest'}${LEVEL_MODES.has(bg.mode) ? '' : '. In this map mode the values are not sound levels'}.`);
     } else {
-      L.push(`Background limit: not used (${bg.why === 'no-levels' ? 'the plug-in sent no levels: needs ESpheraVision 0.3.0 or later' : bg.skipped ? 'step skipped' : 'not set'}).`);
+      L.push(`Background limit: not used (${bg.why === 'no-levels' ? 'the plug-in sent no levels: needs ESpheraVision 0.3.0 or later' : bg.skipped ? 'no test and no background step: the map always shows its loudest spot' : 'not set'}).`);
     }
     L.push(`Hotspot checks (${liveChecks.length}). x = metres right of mark C (front wall only), h = metres above floor:`);
     liveChecks.forEach((c, k) => {

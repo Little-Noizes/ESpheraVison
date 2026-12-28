@@ -7,11 +7,27 @@ What this gives: the sound map from the plug-in, drawn on the real walls,
 floor and ceiling in the headset's see-through view. Proof of concept.
 Windows computer, Reaper, ZYLIA ZM-1, Meta Quest 3, all on the same Wi-Fi.
 
-This build: page and helper 0.5.0. New in it: a first question in the
-headset (one wall, or the 360 room) and the noise test (noise on, off, on
-again). THE NEW PARTS HAVE NOT BEEN TRIED ON A HEADSET. They were built
-after the door test of 27 Dec 2026, where the sound through a studio door
-was too close to the corridor's background for the 0.4.0 page to show.
+This build: page and helper 0.5.1 (28 Dec 2026). New in 0.5.1: a second
+question after the three points, answered with one pinch. LEFT hand = no
+test: the live map at once, always showing its loudest spot, with nothing
+to switch. RIGHT hand = the noise test. Use the left hand whenever the
+noise is clearly heard, and always when you are on your own and the noise
+is switched in another room.
+
+Why 0.5.1. On the headset on 28 Dec 2026, with 0.5.0:
+  - The noise test is not a one-person method when the source is in
+    another room. Taking the headset off and leaving the room loses the
+    headset's place, so the mic and the wall are drawn well off on return.
+  - "No test" took two holds of 2 seconds in 0.5.0. A held hand pinch was
+    read as a quick pinch, which starts the noise test. With the noise on
+    through all three listens the test finds no difference, and the live
+    map then shows nothing.
+The second question is not yet tried on a headset either.
+
+New in 0.5.0: a first question in the headset (one wall, or the 360 room)
+and the noise test (noise on, off, on again). Built after the door test of
+27 Dec 2026, where the sound through a studio door was too close to the
+corridor's background for the 0.4.0 page to show.
 
 The earlier builds are kept unchanged on GitHub, and the plug-in is the
 same in all three (0.3.0), so to go back only the QuestHelper folder needs
@@ -162,7 +178,19 @@ Each session
    (Controllers also work: front of the right controller on the point, left
    trigger to confirm. Left-handed: add ?probe=left to the address.)
 
-8. The noise test. The panel now says "Noise test: on, off, on".
+8. The second question (from 0.5.1): "Use the noise test?" The panel shows
+   the two answers side by side.
+     NO TEST (on the left):     pinch once with your LEFT hand. The live
+                                map starts at once (step 9) and always
+                                shows its loudest spot. Any Map mode.
+     NOISE TEST (on the right): pinch once with your RIGHT hand.
+   No point is taken, and it does not matter how long the pinch is held.
+   (In the address: ?limit=off for no test and no question, ?limit=test
+   for the noise test and no question.)
+
+   The noise test (right hand). The panel now says "Noise test: on, off,
+   on". You must be able to switch the noise without taking the headset
+   off or leaving the room.
      a. Turn the test noise ON. One quick pinch, either hand. The panel
         counts down from 10. Stay quiet and still.
      b. The panel says "Now turn the noise OFF". Switch it off, taking as
@@ -183,10 +211,17 @@ Each session
    2 seconds at the start of this step. That leads to the background step
    of 0.3 and 0.4 ("Background noise": noise off or as quiet as it gets,
    one pinch, 10 seconds). From there, holding a pinch for 2 seconds again
-   carries on with no limit at all: the map then always draws its loudest
-   spot.
+   carries on with no limit at all, as the left hand at the second
+   question does. Let go only when the bottom line of the panel says "Let
+   go now": a hold let go early is a quick pinch, and starts the listen.
 
-9. The live map. Only sound above the noise-off level is drawn: colours on
+9. The live map. After a noise test only sound above the noise-off level
+   is drawn. With no test the loudest spot is always drawn, and the panel
+   says "No background limit: the map always shows its loudest spot", so a
+   spot on its own proves nothing: check that it stays on the same place
+   when the mic is moved, and that it weakens when the gap is sealed.
+   Hold a pinch for 2 seconds to go back to the second question.
+   What is drawn: colours on
    the wall (one wall) or on whichever wall, floor or ceiling lies in that
    direction from the mic (360 room), a white cross on the hotspot, a thin
    white beam from the mic to it, and lines on the panel such as "Noise

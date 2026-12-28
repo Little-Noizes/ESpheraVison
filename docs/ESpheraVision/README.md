@@ -32,6 +32,12 @@ an emulated headset, and it worked on the headset in Castro's studio the same da
 (reported in the chat, not measured). See
 [quest/README.md](../../quest/README.md#the-whole-room-roadmap-phase-6b-page-and-helper-040).
 
+Page and helper 0.5.1 (28 Dec 2026, plug-in unchanged at 0.3.0): a second question after
+the three points, left hand = no test (the live map at once, always its loudest spot),
+right hand = the noise test. Built after the headset run of 28 Dec 2026, where the noise
+test turned out not to be a one-person method and the two holds that skipped it were read
+as quick pinches. Details in `quest/README.md` and `QUEST-LIVE-MAP.txt`.
+
 Roadmap section 16, one wall and the noise test (27 Dec 2026, headset page and helper
 0.5.0, plug-in unchanged at 0.3.0). After the first door test, where the sound through
 a studio door was too close to the corridor's background to show: the headset first asks

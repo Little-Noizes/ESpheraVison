@@ -45,7 +45,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 
 PLUGIN_MAGIC = b"ESVM"          # packet from the plug-in, see stream/esv_stream.h
 PLUGIN_HEADER_BYTES = 32            # the shortest header there is (plug-in 0.2.0, no scale)
@@ -835,8 +835,8 @@ class Helper:
         addr = self.addresses[0] if self.addresses else "127.0.0.1"
         L += ["1. Reaper: ESpheraVision window open on the ZM-1 track, map moving."
               if not self.demo else "1. Demo mode: a made-up source sweeps left and right and never stops. No plug-in needed.\n"
-                                    "   In the headset, hold a pinch for 2 seconds at the noise test and again at the background\n"
-                                    "   step, to carry on with neither: with a source that never stops they find nothing.",
+                                    "   In the headset, answer the second question (use the noise test?) with the LEFT hand:\n"
+                                    "   no test. With a source that never stops the noise test finds nothing.",
               "2. Headset and this computer on the same Wi-Fi.",
               "3. In the Quest browser, type this address:", ""]
         if self.http_port:

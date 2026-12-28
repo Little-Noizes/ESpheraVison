@@ -9,7 +9,7 @@ a static web page with no build step, and a small helper program for the live ma
 | 2 | Live map from the plug-in, through a small helper program on the computer | **built and tested with an emulated headset, 26 Dec 2026. Not yet tried on the rig** |
 | 3 | Castro's judgement in the headset | not started |
 | 6b | Whole room: the map on every wall, the floor and the ceiling, from the headset's scan of the room | built and tested with an emulated headset, 27 Dec 2026 (page and helper 0.4.0). **Worked on the headset in Castro's studio the same day** (reported in the chat, not measured). Section "The whole room" below |
-| 16 | The first question (one wall or 360 room) and the noise test (on, off, on) | **built and tested with an emulated headset, 27 Dec 2026 (page and helper 0.5.0). Not yet tried on a headset.** Section "One wall, and the noise test" below |
+| 16 | The first question (one wall or 360 room), the noise test (on, off, on), and from 0.5.1 the second question (no test, or the noise test) | **built and tested with an emulated headset, 27 and 28 Dec 2026 (page and helper 0.5.1). On the headset, 28 Dec: the noise test is not a one-person method, see the 0.5.1 section.** Earlier note: built and tested with an emulated headset, 27 Dec 2026 (page and helper 0.5.0). Not yet tried on a headset.** Section "One wall, and the noise test" below |
 
 Kept unchanged on GitHub, to go back to (the plug-in is 0.3.0 in all of them, so only the
 `QuestHelper` folder differs):
@@ -335,6 +335,62 @@ How this differs from the roadmap's Phase 2 plan, and what is left of Phase 2:
   and MVDR that is a level. In MUSIC it is not.
 - Levels are relative. Calibration to dB SPL (roadmap D7) is not done.
 
+## The second question: no test, or the noise test (page and helper 0.5.1, 28 Dec 2026)
+
+Castro, 28 Dec 2026, on the headset with 0.5.0, working alone, the source in another room:
+
+1. The noise test "does not work for 1 person". To switch the noise he had to take the
+   headset off and leave the room, and on return "the location of the mic within the VR
+   headset is way off". Cause: the page keeps the mic and the wall as plain coordinates in
+   the headset's own tracking frame (`local-floor`). It uses no anchors and does not listen
+   for the frame being reset, so when tracking is lost and found again nothing ties those
+   points to the room. Second fault: taking the three points again threw the noise test
+   away (`restart()` clears it), although the test's result is per direction from the mic
+   and does not depend on the headset. Neither is fixed in 0.5.1. See "Next" below.
+2. He then asked to map with no test at all. In 0.5.0 that took two holds of 2 seconds: one
+   at the noise test (background only), one at the background step (carry on without).
+   On the headset: "it kept saying noise on off (with noise on) and nothing in the live
+   map". Most likely cause: a held hand pinch let go, or lost by the hand tracking, before
+   2 seconds is a quick pinch, and a quick pinch at the noise test starts the listen. With
+   the noise on through all three listens the test finds no difference, and the live map
+   is then limited to what is above the "noise off" level, which is nothing. Not proven:
+   what the panel showed at each step was not recorded.
+   Replayed in the emulated headset the same day (`/tmp` script, now section 11 of the page
+   tests): with both holds at 2.3 s the page does reach the live map with no limit and draws
+   the hotspot on the source. A hold let go at 1.5 s starts the listen. So the steps given
+   were right and too fragile. The path had no test of its own before this.
+
+What 0.5.1 changes, in `app.js` only:
+
+- After the three points, a second question, "Use the noise test?", answered like the first
+  one by which hand pinches: LEFT = no test, RIGHT = the noise test. Any press is an answer,
+  however long it is held (`holdAction` returns null there), so nothing depends on timing.
+- No test (`noLimit()`): any limit is forgotten, the live map starts at once and always
+  shows its loudest spot. With one wall it is still kept to the wall, and something
+  stronger from off the wall is still reported. The map mode is free, so the "not PWD"
+  warning is not shown.
+- In the live map a hold of 2 s now goes back to this question (it went to the noise
+  test). The right hand there gives "Noise test, again" as before.
+- Address: `?limit=off` (no question, no limit), `?limit=test` (no question, the noise test,
+  as 0.5.0). `?limit=bg` as before. The desktop preview has no hands, so it takes the test.
+- The two holds of 0.5.0 still work.
+
+Tried, 28 Dec 2026, cloud session: maths 59 of 59, helper 23 of 23, page 236 of 236 (the
+215 of 0.5.0 and 21 new: the second question, no test with a press held 2.6 s on purpose,
+one wall kept, MUSIC with no warning, off the wall still reported, back to the question,
+the early-released hold, the two holds of 0.5.0, and `limit=off`). Not tried on a headset.
+
+With no test a spot on its own proves nothing, because one is always drawn. For a wall or
+a mullion: stand the mic so that the suspect is not straight ahead (an evenly leaking wall
+puts the spot at the nearest point), move the mic and register again (a real leak stays
+put), and seal the gap (the spot should move or weaken).
+
+Next, not built: (a) the noise switched by the page itself, through a "source" page that
+any phone or computer by the loudspeaker opens from the helper, so that one person can run
+the noise test without leaving the room; (b) the three points held as WebXR anchors, with
+a warning when the headset's frame is reset; (c) the noise test kept through a new
+registration.
+
 ## One wall, and the noise test (roadmap section 16, page and helper 0.5.0)
 
 Castro, 27 Dec 2026, after two runs with 0.4.0 on the headset:
@@ -593,6 +649,10 @@ Recorded result, 27 Dec 2026, evening, same cloud session, page and helper 0.5.0
 wall and the noise test): maths 59 of 59, helper 23 of 23, helper self test 5 of 5, page
 215 of 215 (the 147 of 0.4.0, run with `view=room&limit=bg` in the address so that they
 check the 0.4 flow unchanged, and 68 new). The plug-in is unchanged.
+
+Recorded result, 28 Dec 2026, same kind of cloud session, page and helper 0.5.1 (the second
+question): maths 59 of 59, helper 23 of 23, page 236 of 236 (215 and 21 new). The plug-in
+is unchanged.
 
 Traceability note on the page tests of 0.5.0. The first full run failed in the new
 end-to-end section: the three points were not taken. That section then ran while the page

@@ -28,9 +28,12 @@ Browser tests for the Quest see-through page, with no headset.
      over the background (6 dB under it) is found by the on / off / on test and drawn on the
      wall, read back from the picture. A louder source off the wall is not drawn, and the page
      says where it is.
- 11. The first question and the noise test, emulated Quest 3: left hand = one wall, right hand =
-     360 room; the three listens, each started by a press; the result; what holding a press
-     does; on and off the wrong way round; a map mode that is not PWD.
+ 11. The two questions and the noise test, emulated Quest 3: left hand = one wall, right hand =
+     360 room; then left hand = no test (the live map at once, always its loudest spot), right
+     hand = the noise test; the three listens, each started by a press; the result; what
+     holding a press does; on and off the wrong way round; a map mode that is not PWD. Also
+     the two holds of 0.5.0 that gave "no test" (noise test, then background step), which had
+     no test of their own until they failed on the headset on 28 Dec 2026.
  12. One wall and the noise test end to end through the helper, with a weak source, and a
      background that has moved since the test.
 
@@ -950,6 +953,69 @@ def main():
         press_q("left")
         touch_q = register_with_controller(page)
 
+        # ---- the second question (0.5.1): no test, or the noise test
+        txt = page.evaluate("__esv.panelText")
+        chk.ok(page.evaluate("__esv.state") == "limitAsk" and "Use the noise test?" in txt and "NO TEST" in txt and "NOISE TEST" in txt
+               and "Pull the LEFT trigger" in txt and "Pull the RIGHT trigger" in txt and "loudest spot on the wall" in txt,
+               "after the three points the second question: no test, or the noise test", txt[:70])
+        chk.ok(page.evaluate("[__esv.holdText(500), __esv.holdText(2500), __esv.holdText(4500)]") == ["", "", ""],
+               "holding does nothing special there: any press is an answer")
+        chk.ok(not page.evaluate("__esv.markerVisible") and page.evaluate("__esv.peak") is None, "no map is drawn before the answer")
+        save_panel(page, "panel-second-question.png")
+        # left hand, and held far too long on purpose: still "no test". This is the case that failed on the headset.
+        press_q("left", 2600)
+        page.wait_for_function("__esv.state === 'live' && __esv.peak && __esv.markerVisible", timeout=8000)
+        b = page.evaluate("__esv.background")
+        chk.ok(b["skipped"] and not b["set"] and not page.evaluate("__esv.range.set") and "No background limit" in b["line"]
+               and page.evaluate("__esv.flash") == "No test: live map",
+               "left hand, however long it is held: no test, the live map at once", b["line"])
+        page.wait_for_timeout(900)
+        pk = page.evaluate("({x: __esv.peak.x, h: __esv.peak.h, front: __esv.peak.front, az: __esv.peak.az, el: __esv.peak.el})")
+        chk.ok(pk["front"] and ang(pk["az"], pk["el"], 20, 10) < 1.5, "one wall with no test: the hotspot is on the wall, on the source",
+               f"{pk['az']:.1f}, {pk['el']:.1f}")
+        rm = page.evaluate("__esv.room")
+        chk.ok(rm["surfaces"] == ["front wall"] and page.evaluate("__esv.maskCells") > 2000, "and it is still one wall only", rm["line"])
+        txt = page.evaluate("__esv.panelText")
+        chk.ok("test or no test again" in txt and page.evaluate("__esv.holdText(2500)") == "choose again: no test, or the noise test",
+               "the live panel says how to get back to the question", txt[-110:])
+        # with no test any map mode will do: no warning about MUSIC
+        page.evaluate("__esv.demo.mode = 4")
+        page.wait_for_timeout(700)
+        chk.ok(not any("Map mode" in w for w in page.evaluate("__esv.warnings")) and page.evaluate("__esv.peak") is not None,
+               "with no test the map mode is free: MUSIC draws, and there is no warning", str(page.evaluate("__esv.warnings")))
+        page.evaluate("__esv.demo.mode = 1")
+        page.wait_for_timeout(500)
+        save_panel(page, "panel-no-test-live.png")
+        text = page.evaluate("__esv.resultsText()")
+        chk.ok("Background limit: not used (no test and no background step" in text, "the results text says no limit was used")
+        # a source off the wall, louder than anything on it: not drawn on the wall, and reported
+        page.evaluate("__esv.demo.at = {az: 150, el: 0}")
+        page.wait_for_function("__esv.off", timeout=8000)
+        chk.ok(any("Stronger sound from off the wall" in w for w in page.evaluate("__esv.warnings")),
+               "with no test, something stronger off the wall is still reported", str(page.evaluate("__esv.warnings"))[:90])
+        page.evaluate("__esv.demo.at = {az: 20, el: 10}")
+        page.wait_for_function("!__esv.off && __esv.peak", timeout=8000)
+        # back to the question, then the noise test
+        press_q("left", 2300)
+        chk.ok(page.evaluate("__esv.state") == "limitAsk" and not page.evaluate("__esv.markerVisible"), "holding for 2.3 s in the live map goes back to the question")
+        press_q("right")
+        chk.ok(page.evaluate("__esv.state") == "rangeReady" and page.evaluate("__esv.flash") == "Noise test", "right hand: the noise test", page.evaluate("__esv.state"))
+        # what went wrong on the headset: a hold let go early is a quick pinch, and a quick pinch starts the test
+        press_q("left", 1500)
+        chk.ok(page.evaluate("__esv.state") == "rangeListen", "a hold let go at 1.5 s is a quick pinch at the noise test: it starts the listen (what the headset did on 28 Dec)")
+        press_q("left", 2300)
+        chk.ok(page.evaluate("__esv.state") == "rangeReady" and "stopped" in page.evaluate("__esv.message"), "holding 2.3 s stops the test again")
+        # the two holds that gave "no test" in 0.5.0 still do: 2 s at the noise test, 2 s at the background step
+        press_q("left", 2300)
+        chk.ok(page.evaluate("__esv.state") == "bgReady" and "Background noise" in page.evaluate("__esv.panelText"),
+               "0.5.0's way still works. Hold 2.3 s at the noise test: the background step")
+        press_q("left", 2300)
+        page.wait_for_function("__esv.state === 'live' && __esv.peak && __esv.markerVisible", timeout=8000)
+        b = page.evaluate("__esv.background")
+        chk.ok(b["skipped"] and not b["set"], "and hold 2.3 s there: the live map with no limit, drawn on the wall", b["line"])
+        press_q("left", 2300); press_q("right")
+        chk.ok(page.evaluate("__esv.state") == "rangeReady", "back at the noise test, by way of the question")
+
         # ---- the noise test, by hand
         txt = page.evaluate("__esv.panelText")
         chk.ok(page.evaluate("__esv.state") == "rangeReady" and "Noise test: on, off, on" in txt and "Turn the test noise ON, on the far side of the wall" in txt
@@ -1018,11 +1084,13 @@ def main():
 
         # ---- what holding a press does after a noise test
         chk.ok(page.evaluate("[__esv.holdText(500), __esv.holdText(2500), __esv.holdText(4500)]")
-               == ["", "do the noise test again", "take the three points again"],
-               "holding in the live map: 2 s the noise test again, 4 s the three points again")
+               == ["", "choose again: no test, or the noise test", "take the three points again"],
+               "holding in the live map: 2 s back to the second question, 4 s the three points again")
         press_q("left", 2300)
+        chk.ok(page.evaluate("__esv.state") == "limitAsk" and page.evaluate("__esv.range.set"), "holding for 2.3 s goes back to the second question, and the test result is kept for now")
+        press_q("right")
         txt = page.evaluate("__esv.panelText")
-        chk.ok(page.evaluate("__esv.state") == "rangeReady" and "Noise test, again" in txt, "holding for 2.3 s goes back to the noise test", txt[:40])
+        chk.ok(page.evaluate("__esv.state") == "rangeReady" and "Noise test, again" in txt, "right hand there: the noise test again", txt[:40])
         press_q("left", 2300)
         txt = page.evaluate("__esv.panelText")
         chk.ok(page.evaluate("__esv.state") == "bgReady" and "keep the test result you have" in txt,
@@ -1031,7 +1099,7 @@ def main():
         chk.ok(page.evaluate("__esv.state") == "live" and page.evaluate("__esv.range.kind") == "onoff", "holding for 2.3 s there keeps the test result and carries on")
 
         # ---- the background-only step still works, and takes the place of the test's limit
-        press_q("left", 2300); press_q("left", 2300)
+        press_q("left", 2300); press_q("right"); press_q("left", 2300)
         chk.ok(page.evaluate("__esv.state") == "bgReady", "back at the background-only step")
         page.evaluate("__esv.demo.on = false")
         press_q("left")
@@ -1045,6 +1113,7 @@ def main():
 
         # ---- stopping a test part way keeps what was there
         press_q("left", 2300)
+        press_q("right")
         press_q("left")
         chk.ok(page.evaluate("__esv.state") == "rangeListen", "a new noise test started")
         press_q("left", 2300)
@@ -1078,6 +1147,29 @@ def main():
         chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
         ctx_q.close()
 
+        # ---- limit=off in the address: no second question, the live map straight after the three points
+        print("limit=off in the address, emulated Quest 3")
+        ctx_o = xr_context()
+        page = ctx_o.new_page()
+        errors = []
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(base + "/index.html?demo=20,10&view=wall&limit=off")
+        page.wait_for_function("!document.getElementById('startLive').disabled", timeout=15000)
+        page.click("#startLive")
+        page.wait_for_function("window.__esv.state === 'micTop'", timeout=15000)
+        register_with_controller(page)
+        page.wait_for_function("__esv.state === 'live' && __esv.peak && __esv.markerVisible", timeout=8000)
+        page.wait_for_timeout(900)
+        pk = page.evaluate("({az: __esv.peak.az, el: __esv.peak.el})")
+        b = page.evaluate("__esv.background")
+        chk.ok(b["skipped"] and ang(pk["az"], pk["el"], 20, 10) < 1.5,
+               "limit=off: straight from the three points to the live map, hotspot on the source", f"{pk['az']:.1f}, {pk['el']:.1f}")
+        chk.ok(page.evaluate("[__esv.holdText(2500), __esv.holdText(4500)]") == ["take the three points again", "take the three points again"]
+               and "Mic moved?" in page.evaluate("__esv.panelText"), "there a hold means only: the three points again")
+        chk.ok(not errors, "no page errors", "; ".join(errors)[:300])
+        ctx_o.close()
+
         # -------------------------------------------- 5. live map end to end, through the helper
         print("Live map end to end: plug-in packets -> helper -> emulated Quest 3")
         with tempfile.TemporaryDirectory() as cert_dir:
@@ -1109,7 +1201,7 @@ def main():
             # with no graphics card that made the frames too slow for a point to be seen as held still.
             direction.update({"az": -25.0, "el": 0.0, "db": 1.5, "old": False, "bg": 1.0})
             sending.set()
-            page4.goto(f"https://127.0.0.1:{hp.https_port}/?view=wall&onoff=6")
+            page4.goto(f"https://127.0.0.1:{hp.https_port}/?view=wall&limit=test&onoff=6")
             page4.wait_for_function("window.__esv && __esv.helperPresent && __esv.stream.fresh", timeout=15000)
             page4.click("#startLive")
             page4.wait_for_function("window.__esv.state === 'micTop'", timeout=15000)
