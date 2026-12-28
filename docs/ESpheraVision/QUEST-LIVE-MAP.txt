@@ -1,19 +1,44 @@
 ESpheraVision: live map in the Meta Quest 3
-(roadmap Phase 6a Step 2, the background limit of Phase 2a, and the whole
-room of Phase 6b)
+(roadmap Phase 6a Step 2, the background limit of Phase 2a, the whole room
+of Phase 6b, and one wall and the noise test of section 16)
 ======================================================================
 
 What this gives: the sound map from the plug-in, drawn on the real walls,
 floor and ceiling in the headset's see-through view. Proof of concept.
 Windows computer, Reaper, ZYLIA ZM-1, Meta Quest 3, all on the same Wi-Fi.
 
-This build: page and helper 0.4.0, the whole room. NOT YET TRIED ON A
-HEADSET. The build that worked on the rig on 27 Dec 2026 (page and helper
-0.3.1, front wall only) is kept unchanged on GitHub, branch
-backup/working-2026-12-27. The plug-in is the same in both (0.3.0): to go
-back, only the QuestHelper folder needs swapping. Or stay on this build and
-add ?room=0&dome=0 to the address in the headset: that gives the front wall
-only, as in 0.3.1.
+This build: page and helper 0.5.1 (28 Dec 2026). New in 0.5.1: a second
+question after the three points, answered with one pinch. LEFT hand = no
+test: the live map at once, always showing its loudest spot, with nothing
+to switch. RIGHT hand = the noise test. Use the left hand whenever the
+noise is clearly heard, and always when you are on your own and the noise
+is switched in another room.
+
+Why 0.5.1. On the headset on 28 Dec 2026, with 0.5.0:
+  - The noise test is not a one-person method when the source is in
+    another room. Taking the headset off and leaving the room loses the
+    headset's place, so the mic and the wall are drawn well off on return.
+  - "No test" took two holds of 2 seconds in 0.5.0. A held hand pinch was
+    read as a quick pinch, which starts the noise test. With the noise on
+    through all three listens the test finds no difference, and the live
+    map then shows nothing.
+The second question is not yet tried on a headset either.
+
+New in 0.5.0: a first question in the headset (one wall, or the 360 room)
+and the noise test (noise on, off, on again). Built after the door test of
+27 Dec 2026, where the sound through a studio door was too close to the
+corridor's background for the 0.4.0 page to show.
+
+The earlier builds are kept unchanged on GitHub, and the plug-in is the
+same in all three (0.3.0), so to go back only the QuestHelper folder needs
+swapping:
+  - 0.4.0, the whole room: worked on the headset in the studio on
+    27 Dec 2026. Branch phase-6b-whole-room.
+  - 0.3.1, front wall only: worked on the rig on 27 Dec 2026. Branch
+    backup/working-2026-12-27.
+Or stay on this build and add ?view=room&limit=bg to the address in the
+headset: no question, the 360 room, and the background step straight after
+the three points, as in 0.4.0.
 
 How it works: the ESpheraVision window in Reaper sends its finished map to
 the helper program on the same computer (about 7 maps a second). The helper
@@ -30,6 +55,32 @@ floor and ceiling the Quest finds in its own room set-up). The map is drawn
 on all of them, so a source anywhere in the room shows on the surface that
 lies in its direction. With no scan, the map is drawn on the front wall and
 the floor, and on a dome round the mic for every other direction.
+
+One wall or 360 room (new in 0.5.0): the first thing the headset asks.
+  - 360 room: as above. For test noise in the same room as the mic.
+  - One wall: for a wall, door or window with the test noise on the far
+    side. The map is drawn on the wall you touch in the three points and
+    nowhere else (5 m wide and 3 m high, centred on the point straight
+    ahead of the mic). The hotspot is looked for only among the directions
+    that land on that wall, and the colours run over what is on the wall,
+    whatever is louder elsewhere. If something stronger comes from off the
+    wall, the panel says so and from where.
+
+Noise test (new in 0.5.0): three listens of 10 seconds, with the test noise
+ON, then OFF, then ON again. Each starts with a pinch, so there is time to
+switch the noise in between. From them the page knows, for every direction,
+the level with the noise on, the level with it off, and how well the
+measurement repeats. It reads out the range (noise on against noise off, at
+the strongest spot), and the live map that follows draws what is above the
+noise-off level by more than the repeatability allows for. This finds noise
+that is under the background: a range of 1 dB is noise 6 dB under the
+background, 0.5 dB is 9 dB under. The background step of 0.3 and 0.4 needed
+3 dB over the loudest background, which is why the door showed nothing.
+The live map is averaged over a time the page picks from the range: a
+quarter of a second when the noise stands well clear of the background, up
+to 8 seconds when it is at or under it. The panel shows both figures, for
+example "Noise test: range 1.2 dB, averaging 4 s."
+The background step is still there, for noise that cannot be switched off.
 
 Before the first use
 --------------------
@@ -49,12 +100,20 @@ Each session
 1. Reaper: ZM-1 track armed, input monitoring on, ZYLIA Ambisonics Plugin,
    then ESpheraVision. Leave the ESpheraVision window OPEN: the map is only
    sent while the window is open. Max Order 3rd, Mic preset Zylia, Map Mode
-   PWD. The map should be moving. Test sound OFF for now.
+   PWD. The map should be moving.
    (Why PWD: its map is a sound level, so "above the background" means
    louder than the background, and the panel can give a figure in decibels.
    MVDR is the same. The plug-in starts in MUSIC unless the project saved
-   another mode. MUSIC also works with the background limit, but its map
-   says where a source is, not how loud, so no figure is shown.)
+   another mode. From 0.5.0 the page and the panel say so whenever the mode
+   is not PWD. The noise test runs in PWD and MVDR only. The background
+   step also works in MUSIC, but that map says where a source is, not how
+   loud, so no figure is shown.)
+
+   The test noise: steady noise, not music and not a loop that moves from
+   speaker to speaker, at one level for the whole session. Noise limited to
+   about 1 to 3.5 kHz gives the sharpest spot and keeps low-frequency
+   background out of the picture. For a wall or door: as loud as is
+   practical on the far side.
 
 2. Double-click QuestHelper\ESpheraVisionQuestHelper.exe. A black window
    opens and shows an address made of numbers, for example:
@@ -77,7 +136,18 @@ Each session
    what the headset asks for: see-through, hand tracking, and the use of
    its scan of the room (the wording is the headset's own).
 
-5. The room. One of three things happens, and the panel says which:
+5. The first question: "What do you want to map?" The panel shows the two
+   answers side by side.
+     ONE WALL (on the left):  pinch once with your LEFT hand.
+     360 ROOM (on the right): pinch once with your RIGHT hand.
+   No point is taken here: the hand you pinch with is the answer. With one
+   wall the page goes straight on to the three points (step 7).
+   To change the answer later: hold a pinch for 2 seconds during the three
+   points. (To skip the question, add ?view=wall or ?view=room to the
+   address.)
+
+6. The room (360 room only). One of three things happens, and the panel
+   says which:
      a. The headset has a scan of this room. The panel says for a moment
         "Room scan: 4 walls, floor, ceiling" (or what it found) and goes
         straight on to the three points.
@@ -90,11 +160,13 @@ Each session
    Without a scan the map is drawn on the front wall and the floor out to
    3 m from the mic, and on a dome of 3 m round the mic for the rest.
 
-6. Take three points. A panel floats straight ahead of you, just above the
+7. Take three points. A panel floats straight ahead of you, just above the
    middle of your view. It follows your head and says which point is next:
      Step 1: the very top of the ZYLIA,
      Step 2: the wall straight ahead of the red dot, at mic height,
      Step 3: the same wall about 1 m to one side.
+   With one wall, this is the wall that gets mapped: stand the mic facing
+   it, red dot towards it. A door counts as part of its wall.
    Every point is taken the same way:
      a. Put your RIGHT index finger on the point and KEEP IT THERE. A dot
         sits on the fingertip: blue while it moves, green once it is still.
@@ -106,24 +178,73 @@ Each session
    (Controllers also work: front of the right controller on the point, left
    trigger to confirm. Left-handed: add ?probe=left to the address.)
 
-7. Background noise. The panel now says "Background noise".
-     a. Test sound off. Leave the room as it normally is (fans, air
-        conditioning and so on stay as they are).
-     b. One quick pinch, either hand. The panel counts down from 10.
-     c. Stay quiet and still until the panel says "Background set".
-   To carry on without this step, hold a pinch for 2 seconds. The map then
-   shows as it did in version 0.2: its loudest spot is always drawn.
+8. The second question (from 0.5.1): "Use the noise test?" The panel shows
+   the two answers side by side.
+     NO TEST (on the left):     pinch once with your LEFT hand. The live
+                                map starts at once (step 9) and always
+                                shows its loudest spot. Any Map mode.
+     NOISE TEST (on the right): pinch once with your RIGHT hand.
+   No point is taken, and it does not matter how long the pinch is held.
+   (In the address: ?limit=off for no test and no question, ?limit=test
+   for the noise test and no question.)
 
-8. Turn the test sound on, anywhere in the room. Only sound louder than the
-   background is drawn: colours on whichever wall, floor or ceiling lies in
-   that direction from the mic, a white cross on the hotspot, a thin white
-   beam from the mic to it, and lines on the panel such as "Loudest spot:
-   12 dB above the background" and "Hotspot: on the wall on the mic's left,
-   1.40 m above floor, 2.8 m from the mic". Beside the title the panel says
-   what the map is being drawn on. With the sound off again the room goes
-   clear and the panel says "Nothing above the background just now". The
-   ring round the cross is the pass mark (5 degrees). The small globe on the
-   mic shows the whole map at a glance.
+   The noise test (right hand). The panel now says "Noise test: on, off,
+   on". You must be able to switch the noise without taking the headset
+   off or leaving the room.
+     a. Turn the test noise ON. One quick pinch, either hand. The panel
+        counts down from 10. Stay quiet and still.
+     b. The panel says "Now turn the noise OFF". Switch it off, taking as
+        long as you need, and leave everything else as it is. One quick
+        pinch when it is off. Another 10 seconds.
+     c. The panel says "Now turn the noise ON again". Switch it on at the
+        same level as before. One quick pinch. Another 10 seconds.
+   The panel then gives the result, for example "Range 1.2 dB", and the
+   live map starts. Leave the noise on.
+     - Range 6 dB or more: the noise stands well clear of the background.
+     - 3 dB: the noise is as loud as the background at the mic.
+     - 1 dB: it is 6 dB under the background. The page still shows it, with
+       a slower picture, and suggests a louder source or a closer mic.
+     - "No difference found": nothing came through that the test could
+       see. The panel says how small a range it could have seen. That is a
+       result too: for a good door it is the expected one.
+   Noise that cannot be switched off (plant, a neighbour): hold a pinch for
+   2 seconds at the start of this step. That leads to the background step
+   of 0.3 and 0.4 ("Background noise": noise off or as quiet as it gets,
+   one pinch, 10 seconds). From there, holding a pinch for 2 seconds again
+   carries on with no limit at all, as the left hand at the second
+   question does. Let go only when the bottom line of the panel says "Let
+   go now": a hold let go early is a quick pinch, and starts the listen.
+
+9. The live map. After a noise test only sound above the noise-off level
+   is drawn. With no test the loudest spot is always drawn, and the panel
+   says "No background limit: the map always shows its loudest spot", so a
+   spot on its own proves nothing: check that it stays on the same place
+   when the mic is moved, and that it weakens when the gap is sealed.
+   Hold a pinch for 2 seconds to go back to the second question.
+   What is drawn: colours on
+   the wall (one wall) or on whichever wall, floor or ceiling lies in that
+   direction from the mic (360 room), a white cross on the hotspot, a thin
+   white beam from the mic to it, and lines on the panel such as "Noise
+   test: range 1.2 dB, averaging 4 s. Now: loudest spot 1.1 dB above the
+   background" and "Hotspot: 0.42 m left of C, 1.10 m above floor". Beside
+   the title the panel says what the map is being drawn on. The ring round
+   the cross is the pass mark (5 degrees). The small globe on the mic shows
+   the map at a glance.
+
+   The picture is live. With a long averaging time it follows a change
+   slowly: seal a gap, or switch the noise off, and the spot fades over
+   about that many seconds.
+
+   Lines in yellow are things to put right:
+     - "Stronger sound from off the wall: 120 deg left, level ..." (one
+       wall): something that came on with the noise is louder from another
+       direction. A reflection off the wall behind you, or another path
+       (ceiling, side wall, a second door).
+     - "The background has moved +0.6 dB since the noise test": the room is
+       not as it was during the test, by enough to hide or fake a spot.
+       Hold a pinch for 2 seconds and do the test again.
+     - "Map mode is MUSIC, not PWD": set PWD in the plug-in window, then do
+       the test again.
 
    The mic knows the direction of a sound, not its distance. The colours
    are put on the first surface that direction meets. A loudspeaker on a
@@ -133,22 +254,30 @@ Each session
 
    You can walk around. Only the mic has to stay where it is.
 
-9. To check a position: right index finger on the loudspeaker, keep it
-   there, one quick pinch with the left hand. The panel reads the angle at
-   the mic between that point and the hotspot, and a distance: along the
-   surface if the point is on it (within 30 cm), otherwise how far the
-   point is from the beam.
+10. To check a position: right index finger on the loudspeaker (or on the
+   gap, the seal, the mullion), keep it there, one quick pinch with the
+   left hand. The panel reads the angle at the mic between that point and
+   the hotspot, and a distance: along the surface if the point is on it
+   (within 30 cm), otherwise how far the point is from the beam.
 
-10. Holding a pinch (the panel says what letting go will do):
-     2 seconds: listen to the background again. Do this if the room
-                changes, or after changing ANYTHING in the plug-in window
-                (map mode, EQ, order, averaging) or the mic gain. The old
-                background no longer fits after such a change.
-     4 seconds: take the three points again. Do this if the mic is moved.
+11. Holding a pinch (the panel says what letting go will do):
+     In the live map
+       2 seconds: the noise test again. Do this if the room changes, if the
+                  level of the test noise changes, or after changing
+                  ANYTHING in the plug-in window (map mode, EQ, order,
+                  averaging) or the mic gain. The old test no longer fits
+                  after such a change.
+       4 seconds: take the three points again. Do this if the mic is moved.
+     During the three points
+       2 seconds: back to the first question (one wall or 360 room).
+     At the noise test
+       2 seconds: the background step, for noise that cannot be switched
+                  off. While a listen is running: stop the test.
 
-11. To finish: palm-up pinch (or the controller's menu button) to leave
-   see-through. The results are listed on the page, with a Copy button.
-   Close the helper window on the computer.
+12. To finish: palm-up pinch (or the controller's menu button) to leave
+   see-through. The results are listed on the page, with a Copy button:
+   the view, the range, what the test could see, the averaging time and
+   every checked point. Close the helper window on the computer.
 
 Gate for this step (roadmap 13.5, Step 2)
 -----------------------------------------
@@ -183,13 +312,40 @@ If something is wrong
   From 0.3.1 the panel says which link is broken: "the helper on the
   computer is getting none from the plug-in" (look at Reaper), or "the
   computer has the map, but it is not reaching the headset" (network).
+- The map points at the ceiling or the floor whatever the sound does: the
+  ZYLIA ASIO input is set to an Ambisonics format. Set it to A-format (the
+  raw capsules) in the ZYLIA control panel, as the ZYLIA Ambisonics Plugin
+  on the track expects. Found in the studio on 27 Dec 2026.
 - "Two plug-in windows are sending": close one ESpheraVision window.
+- "No difference found" after the noise test, where a leak is expected:
+  turn the source up, move the mic closer to the wall (0.7 m is fine), and
+  use noise limited to 1 to 3.5 kHz. Check that the noise really was on for
+  the first and third listens. A longer listen sees smaller differences:
+  ?onoff=20 in the address.
+- "The room was louder in the OFF listen than in the ON listens": the noise
+  was probably on and off the other way round. Do the test again.
+- "Range only 1.2 dB": the test worked, and the picture will be slow. A
+  louder source or a closer mic gives a steadier one.
+- The noise test will not start, "needs a map of sound level": the plug-in
+  is in MUSIC, Min-Norm or another mode whose map is not a sound level. Set
+  Map mode to PWD.
+- One wall, and the wall stays empty while the yellow line says "Stronger
+  sound from off the wall": the sound is not coming through the wall you
+  touched, or not mostly. Look where the line says. If that is the wall
+  behind you, it is a reflection: move the mic closer to the wall under
+  test.
+- "The background has moved ... since the noise test": hold a pinch for
+  2 seconds and do the test again. If it keeps happening the background is
+  not steady enough for so small a range: a louder source is the cure.
+- After the noise test the whole wall is coloured: the background went up
+  after the test (same cure), or the noise is louder now than it was in
+  the test.
 - Panel says "No background limit: this plug-in build sends no levels": the
   plug-in is older than 0.3.0. Install the one from this download.
-- Nothing shows after the background step, even with the test sound on: the
-  test sound was probably on during the listen, or it is less than 3 dB
-  above the background at the mic. Turn it off, hold a pinch for 2 seconds,
-  and listen again. Then turn it on.
+- Nothing shows after the background step (not the noise test), even with
+  the test sound on: the test sound was probably on during the listen, or
+  it is less than 3 dB above the background at the mic. Use the noise test
+  for that: it has no such floor.
 - Spots still flicker in a quiet room: the room is not steady (people,
   traffic, a door). Listen again for longer (?bg=20) or raise the limit
   (?gate=6). Raising "Map Avg" in the plug-in window also steadies it, then
@@ -216,24 +372,46 @@ If something is wrong
 
 Limits of this step
 -------------------
-- The background limit is worked out in the headset page, from the map the
+- The noise test and one wall (0.5.0) have been tried on made-up sound
+  fields and an emulated headset only: an even background that wanders, one
+  source, no room. On those, a source 6 dB under the background was found
+  every time and nothing was found in a room with no source. A real door
+  in a real corridor is the test that counts.
+- The noise test compares levels, so everything but the noise has to stay
+  the same through its 40 seconds or so: the mic, the plug-in window, where
+  you stand, doors. A background that changes during the test makes the two
+  ON listens disagree, and the test then reports that it could see less.
+- One wall keeps the picture to the directions of the wall. It does not
+  remove sound that reaches the mic from those directions by another route,
+  and it does not remove reflections: the sound through a door also comes
+  back off the corridor wall behind the mic. That shows as "stronger sound
+  from off the wall" at worst. Separating the direct sound properly is the
+  direct-sound window of roadmap Phase 4.
+- The map adds up all frequencies the plug-in uses (up to 3.7 kHz with the
+  Zylia preset). Background in one band can bury a leak in another. Until
+  the page has octave bands, limit the test noise to 1 to 3.5 kHz.
+- The ZM-1's beam is wide (about 60 degrees at third order, as a rule of
+  thumb). The page points at the strongest spot. Two leaks close together
+  show as one.
+- A long average is slow to follow a change, by about its own length.
+- The limits are worked out in the headset page, from the map the
   plug-in sends. The plug-in's own window in Reaper is unchanged: it still
   shows its 0 to 1 picture with a brightest spot at all times.
 - Levels are relative. "12 dB above the background" is a true difference in
   PWD and MVDR. Nothing is calibrated to dB SPL yet (roadmap Phase 2).
-- The limit is: for each direction, the loudest that direction got during
+- The background step's limit (not the noise test's) is: for each
+  direction, the loudest that direction got during
   the 10 seconds, plus 3 dB. A sound that happens during the listen raises
   the limit in its direction. A source less than about 3 dB above the
   background stays hidden. Add ?gate=6 to the address for a stricter limit,
   ?gate=1 for a looser one, ?bg=20 for a longer listen.
-- The page averages the levels over a quarter of a second before comparing
-  them, which adds that much lag. ?smooth=0 turns it off.
-- Tried so far on made-up sound fields only (even background, one source).
-  A real room is the next test.
-- Whole room (0.4.0): checked on a computer with a made-up room and an
-  emulated headset only. Not yet tried on a real Quest. What the real
-  headset calls its planes, how long its scan takes to arrive and how well
-  the view keeps up are all to be found out.
+- After the background step the page averages the levels over a quarter of
+  a second before comparing them, which adds that much lag. ?smooth=0 turns
+  it off. After a noise test the page picks the time itself, and ?smooth=2
+  (seconds) sets it by hand.
+- Whole room (0.4.0): worked on the headset in the studio on 27 Dec 2026,
+  with loudspeakers at the front and on the floor to either side. Not
+  measured yet.
 - Only walls, floor and ceiling are drawn on. Furniture in the scan is left
   out, and so are doors and windows (they sit in walls that are drawn).
 - The page does not work out what the mic can and cannot see. In a room

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {
   surfaceFromPlane, surfaceArea, surfaceCentre, surfaceCorners, usablePlane, wallSurface, knownSurfaces, domeCuts, boxRoom,
   hitSurface, firstHit, domeHit, samePlane, roomSurfaces, describeSurfaces, scanChanged, coverage, flatBasis, whereWords, distanceToRay, unit, sub, len, cross, dot,
+  mapMask,
 } from '../room.js';
 import { register, direction, hitWall } from '../geometry.js';
 
@@ -252,4 +253,31 @@ test('no scan: the touched wall, the floor and the dome join up into one closed 
   assert.equal(noFloor.filter((s) => s.label === 'floor').length, 1, 'no scanned floor: the known floor is used');
   assert.equal(roomSurfaces([], known).length, 2);
   assert.equal(roomSurfaces([], []).length, 0);
+});
+
+test('one wall: which cells of the plug-in map look at the wall', () => {
+  // the wall taken by touch, 5 m wide and 3 m high, 1.5 m in front of a mic 1.5 m up
+  const wall = wallSurface(reg, 2.5, 3.0);
+  const map = { width: 200, height: 100, hfov: 360, vfov: 180 };
+  const m = mapMask(MIC, ray, [wall], map);
+  const at = (az, el) => m.mask[Math.round((el + 90) / 1.8) * 200 + Math.round((az + 180) / 1.8)];
+  assert.equal(at(0, 0), 1, 'straight ahead');
+  assert.equal(at(54, 0), 1, '54 deg to the side: 2.06 m along the wall, inside 2.5 m');
+  assert.equal(at(63, 0), 0, '63 deg to the side: 2.94 m along the wall, past its edge');
+  assert.equal(at(-54, 0), 1); assert.equal(at(-63, 0), 0);
+  assert.equal(at(0, 43.2), 1, '43 deg up: 2.91 m above the floor, under the 3 m top');
+  assert.equal(at(0, 46.8), 0, '47 deg up: over the top');
+  assert.equal(at(0, -43.2), 1, '43 deg down: 9 cm above the floor');
+  assert.equal(at(0, -46.8), 0, '47 deg down: that is the floor, not the wall');
+  assert.equal(at(180, 0), 0, 'behind the mic'); assert.equal(at(90, 0), 0); assert.equal(at(0, 88.2), 0);
+  // the count agrees with the mask, and the share with the quick count used for the whole room
+  let n = 0; for (const v of m.mask) n += v;
+  assert.equal(n, m.cells);
+  close(m.share, coverage(MIC, ray, [wall]).share, 0.01, 'share of all directions that land on the wall');
+  assert.ok(m.share > 0.18 && m.share < 0.23, `about a fifth of all directions: ${(m.share * 100).toFixed(1)} %`);
+  // a smaller wall has a smaller mask, and a map of another size is followed
+  const narrow = mapMask(MIC, ray, [wallSurface(reg, 1.0, 3.0)], map);
+  assert.ok(narrow.cells < 0.75 * m.cells && narrow.cells > 0.4 * m.cells, `a wall 2 m wide: ${narrow.cells} cells against ${m.cells}`);
+  const coarse = mapMask(MIC, ray, [wall], { width: 100, height: 50, hfov: 360, vfov: 180 });
+  assert.equal(coarse.mask.length, 5000); close(coarse.share, m.share, 0.01);
 });
